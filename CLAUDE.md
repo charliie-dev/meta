@@ -29,7 +29,7 @@ preset on Renovate's next evaluation, a plugin on the user's next
   consumer's own toolchain declares it inline in `#MISE tools=`. `lib/` holds
   sourced bash helpers, not tasks (`ci-isolate`, `fetch-config`, `go-env`,
   `go-mod`, `go-version`, `go-workspace`, `logs`, `py-env`, `quality-tools`,
-  `require-tool`), plus the Python files `imp-check.py` (the Contract checker),
+  `registry-packs`, `require-tool`), plus the Python files `imp-check.py` (the Contract checker),
   `imp-approvals.py` (the approval gate `imp:gate` runs), `imp-receipt.py`
   (`imp:covers`, `imp:run`, `imp:verify`) and `imp-weakens.py` (`imp:weakens`).
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner

@@ -2,7 +2,7 @@
 #MISE description="Static analysis via OpenGrep (semgrep-compatible; p/ci baseline + lang packs)"
 #MISE hide=true
 #MISE raw=true
-#MISE tools={"github:opengrep/opengrep"="2.0.0"}
+#MISE tools={"github:opengrep/opengrep"="2.0.0","aqua:jqlang/jq"="1.8.2"}
 #USAGE arg "[packs]" var=#true var_min=0 help="Language packs (golang, python, typescript, javascript, ...). Stacked on top of p/ci baseline."
 #USAGE flag "--audit" help="Add p/default + p/security-audit + p/owasp-top-ten (deep scan, more FPs; nightly/manual use)"
 #USAGE flag "--rules <path>" help="Custom rules file (e.g., .semgrep/rules.yml). Stacked on top of packs." default=""
@@ -17,21 +17,29 @@
 
 # shellcheck disable=SC1091
 source "$(dirname "$0")/../lib/require-tool"
-require_tool opengrep
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/registry-packs"
+require_tool opengrep jq curl
 
 eval "packs=(${usage_packs:-})"
 
-configs=(--config p/ci)
-for p in "${packs[@]}"; do
-  configs+=(--config "p/$p")
-done
-
+registry=(ci "${packs[@]}")
 if [ "${usage_audit:-false}" = "true" ]; then
-  configs+=(--config p/default --config p/security-audit --config p/owasp-top-ten)
+  registry+=(default security-audit owasp-top-ten)
 fi
+
+# Registry packs are fetched and filtered first (lib/registry-packs explains why).
+pack_dir=$(mktemp -d "${TMPDIR:-/tmp}/opengrep-packs.XXXXXX")
+trap 'rm -rf -- "$pack_dir"' EXIT
+registry_pack_fetch "$pack_dir" "${registry[@]}" || exit 1
+
+configs=()
+for p in "${registry[@]}"; do
+  configs+=(--config "$pack_dir/$p.yml")
+done
 
 if [ -n "${usage_rules:-}" ]; then
   configs+=(--config "$usage_rules")
 fi
 
-opengrep scan --error --enable-nosem "${configs[@]}" .
+opengrep scan --error --enable-nosem --no-rewrite-rule-ids "${configs[@]}" .

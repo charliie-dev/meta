@@ -38,18 +38,44 @@ class OpenGrepRenovateTests(unittest.TestCase):
         shared = task_info("ci:semgrep")
         self.assertEqual(task["tools"], shared["tools"], "Keep scanner pins aligned")
         self.assertIn("ci:meta-semgrep", task_info("ci")["depends"])
-        command = shlex.split(task["run"][0])
+        # The task fetches p/ci through lib/registry-packs, then scans with one
+        # opengrep command; take that command out of the script.
+        script = task["run"][0]
+        self.assertIn('registry_pack_fetch "$pack_dir" ci\n', script)
+        scan = script[script.index("opengrep scan") :].replace("\\\n", " ")
+        command = shlex.split(scan.split("\n", 1)[0])
         self.assertEqual(command.count("--exclude-rule"), 1)
         self.assertEqual(command[command.index("--exclude-rule") + 1], UPSTREAM)
-        self.assertIn("p/ci", command)
+        self.assertIn("$pack_dir/ci.yml", command)
         self.assertIn("--error", command)
         self.assertIn("--enable-nosem", command)
+        self.assertIn("--no-rewrite-rule-ids", command)
         self.assertEqual(command[-1], ".")
         command.remove(".")
         rules_index = command.index(".opengrep/renovate.yml")
         command[rules_index] = str(ROOT / command[rules_index])
-        command += ["--json", "--no-rewrite-rule-ids", "--no-git-ignore"]
+        command += ["--json", "--no-git-ignore"]
         tools = [f"{name}@{version}" for name, version in task["tools"].items()]
+        packs = tempfile.TemporaryDirectory(prefix="meta-opengrep-packs-")
+        self.addCleanup(packs.cleanup)
+        subprocess.run(
+            [
+                "mise",
+                "exec",
+                *tools,
+                "--",
+                "bash",
+                "-c",
+                "set -euo pipefail; source .mise/tasks/lib/registry-packs; "
+                'registry_pack_fetch "$1" ci',
+                "_",
+                packs.name,
+            ],
+            cwd=ROOT,
+            check=True,
+            timeout=180,
+        )
+        command[command.index("$pack_dir/ci.yml")] = str(Path(packs.name) / "ci.yml")
 
         config = json.loads((ROOT / "renovate.json").read_text())
         preset = json.loads((ROOT / "renovate-preset.json").read_text())
@@ -153,8 +179,14 @@ class OpenGrepRenovateTests(unittest.TestCase):
                 )
             for index, others in enumerate(
                 (
-                    [{"matchDatasources": ["npm"], "minimumReleaseAge": None}, docker_null],
-                    [docker_null, {"matchPackageNames": ["*"], "minimumReleaseAge": None}],
+                    [
+                        {"matchDatasources": ["npm"], "minimumReleaseAge": None},
+                        docker_null,
+                    ],
+                    [
+                        docker_null,
+                        {"matchPackageNames": ["*"], "minimumReleaseAge": None},
+                    ],
                 )
             ):
                 add(
@@ -188,7 +220,9 @@ class OpenGrepRenovateTests(unittest.TestCase):
             )
             add_raw(
                 "bad-docker-array-root/renovate.json",
-                json.dumps([{"minimumReleaseAge": "7 days", "packageRules": [docker_null]}]),
+                json.dumps(
+                    [{"minimumReleaseAge": "7 days", "packageRules": [docker_null]}]
+                ),
                 (AGE,),
             )
             add(
@@ -324,7 +358,7 @@ class OpenGrepRenovateTests(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(observed[path], rules, details)
             print(
-                f"Checked {len(expected)} fixtures against meta's p/ci + local rules."
+                f"Checked {len(expected)} fixtures against meta's fetched p/ci + local rules."
             )
 
 

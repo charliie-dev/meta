@@ -27,9 +27,16 @@ depends = ["iac:trivy", "ci:meta-semgrep"]
 [tasks."ci:meta-semgrep"]
 description = "OpenGrep p/ci with meta's Renovate release-age policy"
 hide = true
-tools = { "github:opengrep/opengrep" = "2.0.0" }
+tools = { "github:opengrep/opengrep" = "2.0.0", "aqua:jqlang/jq" = "1.8.2" }
+# p/ci is fetched and filtered by lib/registry-packs, which explains the
+# --no-rewrite-rule-ids that keeps the registry rule id --exclude-rule names.
 run = """
-opengrep scan --error --enable-nosem --config p/ci \
+set -euo pipefail
+source .mise/tasks/lib/registry-packs
+pack_dir=$(mktemp -d "${TMPDIR:-/tmp}/opengrep-packs.XXXXXX")
+trap 'rm -rf -- "$pack_dir"' EXIT
+registry_pack_fetch "$pack_dir" ci
+opengrep scan --error --enable-nosem --no-rewrite-rule-ids --config "$pack_dir/ci.yml" \
   --exclude-rule package_managers.renovate.renovate-missing-minimum-release-age.renovate-missing-minimum-release-age \
   --config .opengrep/renovate.yml .
 """

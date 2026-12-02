@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Sourced helper for the OpenGrep atoms (ci:semgrep, ci:meta-semgrep).
+#
+# registry_pack_fetch <dir> <pack>...: download each Semgrep registry pack p/<pack> into
+# <dir>/<pack>.yml and return non-zero on any download or shape error, so the caller
+# stops instead of scanning with fewer rules. Since December 2026 the registry answers
+# some packs (p/ci, p/owasp-top-ten) as JSON with top-level keys besides "rules"
+# ("missed": the number of rules the anonymous registry left out), which OpenGrep rejects
+# as an invalid configuration. A JSON answer is reduced to {"rules": [...]}; a YAML answer
+# (the other packs) is kept as it is once its first line is `rules:`. JSON is valid YAML,
+# so every file is passed to OpenGrep as <pack>.yml.
+#
+# OpenGrep prefixes the ids of rules read from a local file with that file's directory,
+# so callers scan with --no-rewrite-rule-ids: registry rules keep their registry ids,
+# which `--exclude-rule` and `nosemgrep: <id>` comments name. Rules from a repository's
+# own rules file then also keep the bare id written in it.
+#
+# Callers declare jq in their own `#MISE tools=` header; curl comes from the system.
+
+registry_pack_fetch() {
+  local dir=$1 pack raw
+  shift
+  for pack in "$@"; do
+    if [[ ! "$pack" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+      echo "::error::registry-packs: invalid pack name: $pack" >&2
+      return 1
+    fi
+    raw="$dir/$pack.raw"
+    if ! curl -q --fail --silent --show-error --location --max-time 120 \
+      --proto '=https' --proto-redir '=https' --output "$raw" "https://semgrep.dev/c/p/$pack"; then
+      echo "::error::registry-packs: cannot download the Semgrep registry pack p/$pack" >&2
+      return 1
+    fi
+    if jq -e . "$raw" >/dev/null 2>&1; then
+      if ! jq -e 'if (.rules | type) == "array" and (.rules | length) > 0
+                  then {rules: .rules} else error("no rules array") end' "$raw" >"$dir/$pack.yml"; then
+        echo "::error::registry-packs: p/$pack answered JSON without a rules array" >&2
+        return 1
+      fi
+    elif [ "$(head -n 1 "$raw")" = "rules:" ]; then
+      mv -- "$raw" "$dir/$pack.yml"
+    else
+      echo "::error::registry-packs: p/$pack answered neither JSON nor a YAML rules list" >&2
+      return 1
+    fi
+    rm -f -- "$raw"
+  done
+}
