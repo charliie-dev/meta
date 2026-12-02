@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+#MISE description="Run the tests of the given Contracts through their .imp.toml run templates and record a receipt"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"aqua:astral-sh/uv"="0.13.1"}
+#USAGE arg "<ids>" var=#true help="Contract ids"
+
+# Prints IMP-RUN-PASS <id> or IMP-RUN-FAIL <id> per Contract on stdout; test
+# output goes to stderr. Each test command times out after IMP_RUN_TIMEOUT
+# seconds (default 300). Exit 0 only when every Contract passed; the receipt is
+# a local record outside the repository (see lib/imp-receipt.py).
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/quality-tools"
+
+# usage passes a variadic arg as one shell-quoted string.
+# shellcheck disable=SC2154
+eval "set -- ${usage_ids}"
+exec uv run --quiet --no-project --python "$QUALITY_PYTHON" \
+  "$(dirname "$0")/../lib/imp-receipt.py" run "$@"

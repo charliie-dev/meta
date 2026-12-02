@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#MISE description="Exit 0 when each given Contract has a passing receipt that still matches its tests and files"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"aqua:astral-sh/uv"="0.13.1"}
+#USAGE arg "<ids>" var=#true help="Contract ids"
+
+# Prints {"missing": [{"id", "title", "reason", "command"}]} on stdout; exit 1
+# when any Contract is missing a valid receipt, 2 when .imp.toml, a Contract or
+# the receipts file cannot be read. Contracts with no tests need no receipt.
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/quality-tools"
+
+# usage passes a variadic arg as one shell-quoted string.
+# shellcheck disable=SC2154
+eval "set -- ${usage_ids}"
+exec uv run --quiet --no-project --python "$QUALITY_PYTHON" \
+  "$(dirname "$0")/../lib/imp-receipt.py" verify "$@"
