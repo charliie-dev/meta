@@ -123,6 +123,7 @@ Workflows 只用 `github.token`，不需要 GitHub App 或 PAT。選用的 secre
 | `go-version`      | ldflags 注入用的 `VERSION`／`COMMIT`／`BUILD_DATE`／`VERSION_PKG`                                                                                      |
 | `go-workspace`    | 偵測 Go workspace 模式（`go env GOWORK`）並決定 `-mod=`：workspace 模式下為 `readonly`（go 指令在此拒絕 `vendor` 與 `mod`），`go:install` 此時略過 tidy／vendor |
 | `py-env`          | Python atoms 的預設值（見「Python atoms 之 env 覆寫」）與 `py:test` 的 runner 選擇                                                                      |
+| `registry-packs`  | 先抓 Semgrep registry 的 `p/<pack>`（JSON 回應只留 `rules`，YAML 原樣），供 `ci:semgrep`、`ci:meta-semgrep` 以本機檔加 `--no-rewrite-rule-ids` 掃描；registry 回應多出 `missed` 等欄位時 OpenGrep 會判整份設定無效 |
 | `quality-tools`   | `*:crap`／`*:mutate` 的 crapper 與 mutator commit pin（經 `uvx` 執行）、PR base ref 解析                                                                |
 | `imp-check.py`    | Contract checker（`imp:check`、`imp:gate` 執行）；只用標準庫，consumer 不另存一份                                                                       |
 | `imp-approvals.py` | `imp:gate` 的 approvals 判定與 approve 後的 Contract diff                                                                                             |
