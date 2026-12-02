@@ -29,8 +29,9 @@ preset on Renovate's next evaluation, a plugin on the user's next
   consumer's own toolchain declares it inline in `#MISE tools=`. `lib/` holds
   sourced bash helpers, not tasks (`ci-isolate`, `fetch-config`, `go-env`,
   `go-mod`, `go-version`, `go-workspace`, `logs`, `py-env`, `quality-tools`,
-  `require-tool`), plus the Python files `imp-check.py` (the Contract checker)
-  and `imp-approvals.py` (the approval gate `imp:gate` runs).
+  `require-tool`), plus the Python files `imp-check.py` (the Contract checker),
+  `imp-approvals.py` (the approval gate `imp:gate` runs) and `imp-receipt.py`
+  (`imp:covers`, `imp:run`, `imp:verify`).
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner
   every consumer CI matrix calls), `go-release.yml`, `image-release.yml`,
   `sbom-source.yml`, `sbom-image.yml`, `codeql-reusable.yml`,
@@ -51,8 +52,8 @@ preset on Renovate's next evaluation, a plugin on the user's next
 - `.github/scripts/github-actions-scanner.sh` — the wrapper `ci.yml`'s scanner
   job execs.
 - `.github/tests/` — regression suites (`test_*.py`); `.github/tests/imp/` holds
-  the checker and gate suites for `lib/imp-check.py`, `lib/imp-approvals.py` and
-  `imp:gate`.
+  the checker, gate and receipt suites for `lib/imp-check.py`,
+  `lib/imp-approvals.py`, `lib/imp-receipt.py` and `imp:gate`.
 - `configs/` — `eslint.config.js`, `.prettierrc.json`, `.prettierignore`,
   `.oxfmtrc.json`, and `renovate.json` (the consumer-side stub that extends the
   preset).
@@ -184,6 +185,16 @@ before changing any of these; the mechanism is in the code, the history in git.
   request it takes the base ref from `quality_base_ref` and judges with the
   base branch's `.imp.toml`. → `.mise/tasks/imp/check`; suites in
   `.github/tests/imp/`.
+- A Contract's `covers` globs name the files it governs; a `[[tests]]` entry's
+  `run` template (`{file}`, `{name}`, `{name_re}`, each shell-quoted) runs one
+  test. The checker requires every `covers` glob to match a file and every test
+  of a covered Contract to have a `run`. `imp:run` appends a receipt to
+  `~/.cache/imp/receipts/` (outside the repository, so a sandboxed agent can
+  write it and it is never committed) with the sha256 of the covered and test
+  files taken before the run; `imp:verify` accepts it only while the tests, the
+  commands and those digests are unchanged. Receipts record a run, they do not
+  prove one: the agent hooks that read them are reminders. →
+  `.mise/tasks/lib/imp-receipt.py`.
 - `imp:gate` requires a clean tree whose HEAD is the pull request head (the
   checker reads the working tree), and takes the required approvals as the
   larger of the base branch's `.imp.toml` `approvals` and its `pull_request`
@@ -390,7 +401,8 @@ before changing any of these; the mechanism is in the code, the history in git.
   Regression suites live under `.github/tests/` (commands under "Commands"); a
   change to the semgrep suppression filter in `security-sarif.yml` must run
   `test_semgrep_suppression.py`, and a change to `lib/imp-check.py`,
-  `lib/imp-approvals.py` or the `imp:*` atoms the `.github/tests/imp/` suites.
+  `lib/imp-approvals.py`, `lib/imp-receipt.py` or the `imp:*` atoms the
+  `.github/tests/imp/` suites.
 - New atom: `.mise/tasks/<category>/<name>`, first lines `#!/usr/bin/env bash`,
   `#MISE description=…`, `#MISE hide=true`, tools in `#MISE tools={…}` when
   the atom needs any (and `require_tool` from `lib/require-tool` for them), mode

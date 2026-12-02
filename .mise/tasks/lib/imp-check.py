@@ -9,13 +9,14 @@ import functools
 import json
 import os
 import re
+import string
 import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-VERSION = "0.2.4"
+VERSION = "0.3.0"
 
 DEFAULT_PHASE_IGNORE = ["docs/**", "*.md", ".github/**"]
 
@@ -123,6 +124,9 @@ class TestPattern:
     __test__ = False  # not a unittest/pytest test class
     glob: str
     regex: re.Pattern
+    # Shell template that runs one test; {file}, {name} and {name_re} are substituted
+    # shell-quoted (see imp-receipt.py). None when the entry declares no `run`.
+    run: str | None = None
 
 
 @dataclass
@@ -198,8 +202,27 @@ def parse_config(text: str, source: str) -> Config:
             raise ImpError(f"invalid regex {pat!r}: {e}") from None
         if rx.groups < 1:
             raise ImpError(f"regex needs a capture group: {pat!r}")
-        tests.append(TestPattern(glob, rx))
+        run = t.get("run")
+        if run is not None:
+            _check_run_template(run)
+        tests.append(TestPattern(glob, rx, run))
     return Config(approvals=approvals, tests=tests, phase_ignore=list(ignore))
+
+
+RUN_FIELDS = {"file", "name", "name_re"}
+
+
+def _check_run_template(run) -> None:
+    if not isinstance(run, str) or not run.strip():
+        raise ImpError(f"[[tests]] run must be a non-empty string: {run!r}")
+    try:
+        fields = {f for _, f, _, _ in string.Formatter().parse(run) if f is not None}
+    except ValueError as e:
+        raise ImpError(f"[[tests]] run {run!r}: {e}") from None
+    bad = sorted(fields - RUN_FIELDS)
+    if bad:
+        raise ImpError(f"[[tests]] run {run!r}: unknown placeholder(s) {bad}; "
+                       f"use {sorted(RUN_FIELDS)}")
 
 
 @dataclass
@@ -210,6 +233,11 @@ class Contract:
     behaviors: list[str]
     owner: str | None
     body: str
+    covers: list[str] = field(default_factory=list)
+
+    @property
+    def title(self) -> str:
+        return next((ln[2:].strip() for ln in self.body.splitlines() if ln.startswith("# ")), "")
 
 
 _CONTRACT_DIR = Path("docs") / "contract"
@@ -238,7 +266,7 @@ def _load_contract(root: Path, path: Path) -> Contract:
     if not isinstance(cid, str) or not cid:
         raise ImpError(f"{rel}: missing frontmatter 'id'")
     lists = {}
-    for key in ("tests", "behaviors"):
+    for key in ("tests", "behaviors", "covers"):
         v = fm.get(key, [])
         if not isinstance(v, list):
             raise ImpError(f"{rel}: '{key}' must be a list")
@@ -246,7 +274,10 @@ def _load_contract(root: Path, path: Path) -> Contract:
     owner = fm.get("owner")
     if owner is not None and not isinstance(owner, str):
         raise ImpError(f"{rel}: 'owner' must be a string")
-    return Contract(cid, path, lists["tests"], lists["behaviors"], owner, body)
+    for g in lists["covers"]:
+        if not g or g.startswith("/") or ".." in g.split("/"):
+            raise ImpError(f"{rel}: covers glob must stay inside the repo: {g!r}")
+    return Contract(cid, path, lists["tests"], lists["behaviors"], owner, body, lists["covers"])
 
 
 def load_contracts(root: Path) -> list[Contract]:
@@ -300,9 +331,10 @@ def _repo_files(root: Path) -> list[str]:
     return out
 
 
-def collect_test_names(root: Path, cfg: Config) -> set[str]:
+def locate_tests(root: Path, cfg: Config) -> dict[str, list[tuple[str, TestPattern]]]:
+    """Each test name with the (file, [[tests]] entry) pairs that declare it, in repo order."""
     root = Path(root)
-    names: set[str] = set()
+    found: dict[str, list[tuple[str, TestPattern]]] = {}
     files = _repo_files(root) if cfg.tests else []
     for pat in cfg.tests:
         for rel in files:
@@ -312,8 +344,20 @@ def collect_test_names(root: Path, cfg: Config) -> set[str]:
             for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
                 m = pat.regex.search(line)
                 if m:
-                    names.add(m.group(1))
-    return names
+                    locs = found.setdefault(m.group(1), [])
+                    if (rel, pat) not in locs:
+                        locs.append((rel, pat))
+    return found
+
+
+def collect_test_names(root: Path, cfg: Config) -> set[str]:
+    return set(locate_tests(root, cfg))
+
+
+def covered_files(root: Path, contract: Contract, files: list[str] | None = None) -> list[str]:
+    """Repo files matched by any of the Contract's covers globs, sorted."""
+    files = _repo_files(Path(root)) if files is None else files
+    return sorted(f for f in files if any(_glob_match(g, f) for g in contract.covers))
 
 
 def validate(root: Path, cfg: Config) -> list[str]:
@@ -324,7 +368,8 @@ def validate(root: Path, cfg: Config) -> list[str]:
     except ImpError as e:
         errors.append(str(e))
         behaviors = {}
-    tests = collect_test_names(root, cfg)
+    located = locate_tests(root, cfg)
+    files: list[str] | None = None
     for path in _contract_files(root):
         rel = _rel(root, path)
         try:
@@ -334,8 +379,15 @@ def validate(root: Path, cfg: Config) -> list[str]:
             continue
         if c.id != path.stem:
             errors.append(f"{rel}: id {c.id!r} does not match filename {path.stem!r}")
-        errors += [f"{rel}: test not found: {t}" for t in c.tests if t not in tests]
+        errors += [f"{rel}: test not found: {t}" for t in c.tests if t not in located]
         errors += [f"{rel}: unknown behavior: {b}" for b in c.behaviors if b not in behaviors]
+        if c.covers:
+            files = _repo_files(root) if files is None else files
+            errors += [f"{rel}: covers glob matches no file: {g}" for g in c.covers
+                       if not any(_glob_match(g, f) for f in files)]
+            # A covered Contract's tests are run by imp:run, so each needs a run template.
+            errors += [f"{rel}: test {t} has no run template in .imp.toml" for t in c.tests
+                       if t in located and any(p.run is None for _, p in located[t])]
     return errors
 
 

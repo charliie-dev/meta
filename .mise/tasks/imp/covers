@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#MISE description="Print, as JSON, the Contracts whose covers globs match the given paths"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"aqua:astral-sh/uv"="0.13.1"}
+#USAGE arg "<paths>" var=#true help="Files, relative to the current directory or absolute"
+
+# Used by the imp contract hooks to remind the agent which Contract an edit
+# touches. A Contract with covers also covers its own file. Exit 2 with the
+# error on stderr when .imp.toml or a Contract cannot be read.
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/quality-tools"
+
+# usage passes a variadic arg as one shell-quoted string.
+# shellcheck disable=SC2154
+eval "set -- ${usage_paths}"
+exec uv run --quiet --no-project --python "$QUALITY_PYTHON" \
+  "$(dirname "$0")/../lib/imp-receipt.py" covers "$@"
