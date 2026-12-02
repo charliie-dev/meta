@@ -31,7 +31,8 @@ preset on Renovate's next evaluation, a plugin on the user's next
   `go-mod`, `go-version`, `go-workspace`, `logs`, `py-env`, `quality-tools`,
   `registry-packs`, `require-tool`), plus the Python files `imp-check.py` (the Contract checker),
   `imp-approvals.py` (the approval gate `imp:gate` runs), `imp-receipt.py`
-  (`imp:covers`, `imp:run`, `imp:verify`) and `imp-weakens.py` (`imp:weakens`).
+  (`imp:covers`, `imp:run`, `imp:verify`), `imp-weakens.py` (`imp:weakens`) and
+  `imp-blast.py` (`imp:blast`).
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner
   every consumer CI matrix calls), `go-release.yml`, `image-release.yml`,
   `sbom-source.yml`, `sbom-image.yml`, `codeql-reusable.yml`,
@@ -52,9 +53,9 @@ preset on Renovate's next evaluation, a plugin on the user's next
 - `.github/scripts/github-actions-scanner.sh` — the wrapper `ci.yml`'s scanner
   job execs.
 - `.github/tests/` — regression suites (`test_*.py`); `.github/tests/imp/` holds
-  the checker, gate, receipt and weakening suites for `lib/imp-check.py`,
-  `lib/imp-approvals.py`, `lib/imp-receipt.py`, `lib/imp-weakens.py` and
-  `imp:gate`.
+  the checker, gate, receipt, weakening and blast-radius suites for
+  `lib/imp-check.py`, `lib/imp-approvals.py`, `lib/imp-receipt.py`,
+  `lib/imp-weakens.py`, `lib/imp-blast.py` and `imp:gate`.
 - `configs/` — `eslint.config.js`, `.prettierrc.json`, `.prettierignore`,
   `.oxfmtrc.json`, and `renovate.json` (the consumer-side stub that extends the
   preset).
@@ -203,6 +204,12 @@ before changing any of these; the mechanism is in the code, the history in git.
   lists the reasons. home-manager's `imp-permit-gate` hook denies such an edit
   without a permit the user issues, so the loosening rules live here only. →
   `.mise/tasks/lib/imp-weakens.py`.
+- `imp:blast <path>` lists, as JSON, the callers outside a Contract's covers
+  that reach the top-level entities it covers, using sem (Ataraxy-Labs/sem,
+  pinned in the atom). sem's graph leaves out dot directories, so covered files
+  under one come back as `unseen`, never as having no callers; tests are not
+  judged. home-manager's `imp-blast-radius` hook shows the result after a
+  Contract is written. → `.mise/tasks/lib/imp-blast.py`.
 - `imp:gate` requires a clean tree whose HEAD is the pull request head (the
   checker reads the working tree), and takes the required approvals as the
   larger of the base branch's `.imp.toml` `approvals` and its `pull_request`
@@ -409,8 +416,8 @@ before changing any of these; the mechanism is in the code, the history in git.
   Regression suites live under `.github/tests/` (commands under "Commands"); a
   change to the semgrep suppression filter in `security-sarif.yml` must run
   `test_semgrep_suppression.py`, and a change to `lib/imp-check.py`,
-  `lib/imp-approvals.py`, `lib/imp-receipt.py`, `lib/imp-weakens.py` or the
-  `imp:*` atoms the `.github/tests/imp/` suites.
+  `lib/imp-approvals.py`, `lib/imp-receipt.py`, `lib/imp-weakens.py`,
+  `lib/imp-blast.py` or the `imp:*` atoms the `.github/tests/imp/` suites.
 - New atom: `.mise/tasks/<category>/<name>`, first lines `#!/usr/bin/env bash`,
   `#MISE description=…`, `#MISE hide=true`, tools in `#MISE tools={…}` when
   the atom needs any (and `require_tool` from `lib/require-tool` for them), mode

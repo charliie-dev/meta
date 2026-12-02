@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#MISE description="Print, as JSON, the callers outside a Contract's covers that reach the code it covers"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"aqua:astral-sh/uv"="0.13.1","github:Ataraxy-Labs/sem"="0.30.1"}
+#USAGE arg "<path>" help="The Contract, relative to the repo root"
+
+# Used by the imp-blast-radius agent hook after a Contract is written. sem
+# (Ataraxy-Labs/sem) finds each covered entity's dependents; see lib/imp-blast.py.
+# Exit 2 with the error on stderr when the Contract or sem cannot be read.
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/quality-tools"
+
+export SEM_CACHE_DIR="${SEM_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sem}"
+# shellcheck disable=SC2154
+exec uv run --quiet --no-project --python "$QUALITY_PYTHON" \
+  "$(dirname "$0")/../lib/imp-blast.py" "${usage_path}"
