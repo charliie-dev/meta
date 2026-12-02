@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+#MISE description="Format JS/TS with prettier"
+#MISE hide=true
+#MISE raw=true
+#MISE silent="stdout"
+#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE depends=["node:install"]
+
+set -euo pipefail
+
+# Repo-local configs win; else fetched with retry + fail-loud (see lib/fetch-config).
+source "$(dirname "$0")/../lib/fetch-config"
+fetch_config .prettierrc.json .prettierignore
+
+nub exec prettier --write .
+
+if ! git diff --exit-code -- . >/dev/null; then
+  echo ""
+  echo "⚠ Formatting changes detected. Please commit the result."
+  git diff --stat -- .
+fi

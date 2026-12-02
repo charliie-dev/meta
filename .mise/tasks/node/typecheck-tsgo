@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+#MISE description="Shadow type-check via tsgo (TS7 native); .ts only — vue-tsc stays authoritative"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE depends=["node:install"]
+
+# tsgo (@typescript/native-preview, TypeScript 7 native, Go single binary), run
+# through `nub exec`, which starts the package's `tsgo` bin from
+# node_modules/.bin. Parallel/shadow type-check that runs ALONGSIDE
+# node:typecheck (vue-tsc): tsgo re-checks every .ts fast, resolving *.vue
+# imports via a repo-local `*.vue` shim (e.g. src/env.d.ts). It does NOT
+# type-check .vue SFC internals — vue-tsc stays authoritative for those.
+# Build mode mirrors node:typecheck: vue-tsc present -> `-b` (solution/project
+# references) so the shadow check honours the same tsconfig layout.
+# No pinned version: the bin comes from the consumer's node_modules, so the
+# version is controlled by each repo's package.json devDeps (renovate-bumped,
+# knip-ignored) — avoids @latest drift across repos.
+
+# Warn if the package is missing: `nub exec` runs only node_modules/.bin, so the
+# check cannot run without it.
+if [ ! -d "node_modules/@typescript/native-preview" ] && ! grep -q '"@typescript/native-preview"' package.json 2>/dev/null; then
+  echo ""
+  echo "⚠ @typescript/native-preview not found in package.json — nub exec cannot find tsgo."
+  echo "  Pin it so the version is reproducible and renovate-managed:"
+  echo "      nub add -D @typescript/native-preview"
+  echo ""
+fi
+
+if [ -f package.json ] && grep -q '"vue-tsc"' package.json; then
+  nub exec tsgo -b --noEmit
+else
+  nub exec tsgo --noEmit
+fi

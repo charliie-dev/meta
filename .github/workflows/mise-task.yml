@@ -1,0 +1,540 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+# Reusable workflow: run a single mise task with explicit job-local isolation.
+#
+# Centralizes the checkout + jdx/mise-action setup so downstream repos pin one
+# ref (this file's @ref) instead of pinning each action SHA themselves.
+#
+# Usage in downstream `.github/workflows/ci.yml`:
+#   jobs:
+#     checks:
+#       name: ${{ matrix.name }}
+#       strategy:
+#         fail-fast: false
+#         matrix:
+#           include:
+#             - { name: "Go Lint", task: "go:lint-check" }
+#       uses: charliie-dev/meta/.github/workflows/mise-task.yml@main
+#       with:
+#         name: ${{ matrix.name }}
+#         task: ${{ matrix.task }}
+
+name: mise-task
+
+on:
+  workflow_call:
+    inputs:
+      task:
+        description: "Mise task to run (e.g. 'go:lint-check', 'ci:semgrep golang')"
+        required: true
+        type: string
+      name:
+        description: "Display name for the GH job summary section (defaults to task)"
+        required: false
+        type: string
+        default: ""
+      runs_on:
+        description: 'Runner as JSON (e.g., ''"ubuntu-latest"'' or ''"macos-15"'')'
+        required: false
+        type: string
+        default: '"ubuntu-latest"'
+      fetch-depth:
+        description: "Git fetch depth (use 0 for full history; default 1)"
+        required: false
+        type: number
+        default: 1
+      pull_request_only:
+        description: "Run only on pull_request events and skip the job on every other event (a pull-request gate whose push-time result comes from another workflow)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: ${{ inputs.name != '' && inputs.name || inputs.task }}
+    if: ${{ !inputs.pull_request_only || github.event_name == 'pull_request' }}
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    defaults:
+      run:
+        # Every run block uses Bash syntax, and runs_on may select a Windows runner.
+        shell: bash
+    # mise's minimum_release_age supply-chain control is forwarded to the pipx
+    # backend as a pip-only flag (--pip-args=--uploaded-prior-to=...), which the
+    # uv-backed pipx installer rejects ("Fatal error from uv"), breaking pipx
+    # tool installs such as semgrep. Setting the age to 0 disables that
+    # injection. "0" requires mise >= 2026.6.3 (older mise rejects it as an
+    # invalid duration), and a runner's tool cache can hold mise binaries of
+    # mixed versions, so the action below pins an exact mise version --
+    # see its `version:` input, kept in lockstep with the other mise pins that
+    # the jdx/mise custom manager in renovate.json lists and bumps together. Keep it at
+    # or above the first build whose embedded Sigstore trust root carries GitHub's
+    # current TSA cert: older builds fail artifact-attestation verification on
+    # tool installs (jdx/mise#10680). Keep it also at or above the first build
+    # that accepts `depends` in `[doctor.checks.*]`: the facade templates and
+    # consumer mise.toml files declare it, and an older build rejects the whole
+    # config as invalid TOML, so `mise install` fails before any task runs.
+    #
+    # The mise-versions.jdx.dev host (CDN cache of version listings) is kept
+    # ENABLED (mise default). It occasionally 403s, but mise falls back to
+    # source-direct on a miss, so `latest` still resolves — that 403 line is
+    # cosmetic noise, not a failure. Disabling it (MISE_USE_VERSIONS_HOST=false)
+    # would silence the noise but remove the cache/fallback layer: `latest`
+    # lookups would hit GitHub/aqua APIs directly with no fallback, and a
+    # transient GitHub 504 would hard-fail tool installs (e.g. trivy). Keeping
+    # the host on absorbs those transient errors via the cached listing.
+    #
+    # Task-level tools (`#MISE tools=` in an atom) are pinned to exact versions, which
+    # mise resolves without a remote listing. The timeout below still guards any
+    # `latest` request: resolving one lists every version from the source (for a Go
+    # module that is one request per tag), and when the listing exceeds the timeout
+    # mise only warns, runs the task without the tool, and the atom fails with
+    # "command not found". MISE_FETCH_REMOTE_VERSIONS_TIMEOUT below holds the timeout.
+    env:
+      MISE_MINIMUM_RELEASE_AGE: "0"
+      MISE_FETCH_REMOTE_VERSIONS_TIMEOUT: "60s"
+    steps:
+      - name: Configure job-local git
+        run: |
+          # Every step and action ignores the runner's user-global Git config: they
+          # read this empty mode-0600 file instead.
+          gitconfig="${RUNNER_TEMP}/mise-task-gitconfig"
+          rm -f -- "$gitconfig"
+          umask 077
+          : > "$gitconfig"
+          chmod 0600 "$gitconfig"
+          echo "GIT_CONFIG_GLOBAL=$gitconfig" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ inputs.fetch-depth }}
+          persist-credentials: false
+
+      - name: Prepare job-local Go roots
+        run: |
+          if [ -z "$RUNNER_TEMP" ] || [[ "$RUNNER_TEMP" == *$'\r'* ]] || [[ "$RUNNER_TEMP" == *$'\n'* ]]; then
+            echo "::error::Go cache disabled: RUNNER_TEMP must be non-empty and single-line"
+            exit 1
+          fi
+          if [[ "$RUNNER_TEMP" != /* ]] && [[ ! "$RUNNER_TEMP" =~ ^[A-Za-z]:[\\/].* ]]; then
+            echo "::error::Go cache disabled: RUNNER_TEMP must be POSIX absolute or Windows drive-qualified"
+            exit 1
+          fi
+          runner_temp_slashes="${RUNNER_TEMP//\\//}"
+          if [[ "/${runner_temp_slashes#/}/" == */../* ]]; then
+            echo "::error::Go cache disabled: RUNNER_TEMP must not contain a '..' path segment"
+            exit 1
+          fi
+
+          runner_temp_base="${RUNNER_TEMP%/}"
+          cache_root="${runner_temp_base}/mise-task-go-cache"
+          if [ -z "$runner_temp_base" ] || [ "$cache_root" = "$RUNNER_TEMP" ] || \
+             [ "$cache_root" != "${RUNNER_TEMP%/}/mise-task-go-cache" ] || \
+             [ "${cache_root%/mise-task-go-cache}" != "$runner_temp_base" ]; then
+            echo "::error::Go cache disabled: cache root is not the fixed RUNNER_TEMP child"
+            exit 1
+          fi
+          if [ -e "$cache_root" ] || [ -L "$cache_root" ]; then
+            find "$cache_root" -type d -exec chmod u+w {} +
+            rm -rf -- "$cache_root"
+          fi
+          if [ -e "$cache_root" ] || [ -L "$cache_root" ]; then
+            echo "::error::Go cache stale-root purge did not remove the fixed cache root"
+            exit 1
+          fi
+          echo "Go cache stale-root purge complete."
+          mkdir -p "$cache_root/build" "$cache_root/mod"
+          chmod 0700 "$cache_root" "$cache_root/build" "$cache_root/mod"
+          {
+            echo "GOCACHE=$cache_root/build"
+            echo "GOMODCACHE=$cache_root/mod"
+          } >> "$GITHUB_ENV"
+
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          version: "2026.10.25"
+          cache: true
+
+      - name: Resolve Go cache
+        id: go-cache
+        env:
+          GO_SUM_HASH: ${{ hashFiles('go.sum') }}
+        run: |
+          remote_cache=true
+
+          if ! command -v go >/dev/null 2>&1; then
+            echo "remote_cache=false" >> "$GITHUB_OUTPUT"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Go cache disabled: go is unavailable"
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+          # A root go.sum is required only for a stable public remote-cache key.
+          # Nested-module tasks still use the prepared job-local Go roots.
+          if [ "$remote_cache" = "true" ] && { [ ! -s go.sum ] || [ -z "$GO_SUM_HASH" ]; }; then
+            remote_cache=false
+            echo "::notice::Remote Go cache disabled: root go.sum is absent or empty"
+          fi
+
+          if [ "$remote_cache" = "true" ]; then
+            goversion="$(go env GOVERSION)"
+            goos="$(go env GOOS)"
+            goarch="$(go env GOARCH)"
+            for field in goversion goos goarch; do
+              value="${!field}"
+              if [ -z "$value" ] || [[ ! "$value" =~ ^[A-Za-z0-9._-]+$ ]]; then
+                echo "::error::Go cache identity field '$field' is empty or unsafe"
+                exit 1
+              fi
+            done
+            if [[ ! "$GO_SUM_HASH" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::Go cache identity field 'go_sum_hash' is unsafe"
+              exit 1
+            fi
+          fi
+          echo "remote_cache=$remote_cache" >> "$GITHUB_OUTPUT"
+          if [ "$remote_cache" = "true" ]; then
+            {
+              echo "goversion=$goversion"
+              echo "goos=$goos"
+              echo "goarch=$goarch"
+              echo "go_sum_hash=$GO_SUM_HASH"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore Go cache
+        id: go-cache-restore
+        # Fork PRs may read base-branch caches, so the cached roots hold only public
+        # module source and leave out the raw VCS clones under mod/cache/vcs.
+        if: ${{ steps.go-cache.outputs.enabled == 'true' && steps.go-cache.outputs.remote_cache == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/mise-task-go-cache/build
+            ${{ runner.temp }}/mise-task-go-cache/mod
+            !${{ runner.temp }}/mise-task-go-cache/mod/cache/vcs
+            !${{ runner.temp }}/mise-task-go-cache/mod/cache/vcs/**
+          key: go-public-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache.outputs.goos }}-${{ steps.go-cache.outputs.goarch }}-${{ steps.go-cache.outputs.goversion }}-${{ steps.go-cache.outputs.go_sum_hash }}
+
+      - id: check
+        name: Run ${{ inputs.task }}
+        # Pass inputs.task via env, not inline ${{ }}, so it can't inject into the
+        # shell (semgrep run-shell-injection). env expansion does NOT re-parse
+        # shell metacharacters (;, |, &&), neutralizing injection.
+        env:
+          TASK: ${{ inputs.task }}
+        run: |
+          if [ -z "$RUNNER_TEMP" ] || [[ "$RUNNER_TEMP" == *$'\r'* ]] || [[ "$RUNNER_TEMP" == *$'\n'* ]]; then
+            echo "::error::Cannot capture task output: RUNNER_TEMP must be non-empty and single-line"
+            exit 1
+          fi
+          if [[ "$RUNNER_TEMP" != /* ]] && [[ ! "$RUNNER_TEMP" =~ ^[A-Za-z]:[\\/].* ]]; then
+            echo "::error::Cannot capture task output: RUNNER_TEMP must be POSIX absolute or Windows drive-qualified"
+            exit 1
+          fi
+          runner_temp_slashes="${RUNNER_TEMP//\\//}"
+          if [[ "/${runner_temp_slashes#/}/" == */../* ]]; then
+            echo "::error::Cannot capture task output: RUNNER_TEMP must not contain a '..' path segment"
+            exit 1
+          fi
+          runner_temp_base="${RUNNER_TEMP%/}"
+          task_output="${runner_temp_base}/mise-task-output.log"
+          if [ -z "$runner_temp_base" ] || [ "$task_output" != "${RUNNER_TEMP%/}/mise-task-output.log" ] || \
+             [ "${task_output%/mise-task-output.log}" != "$runner_temp_base" ]; then
+            echo "::error::Cannot capture task output: path is not the fixed RUNNER_TEMP child"
+            exit 1
+          fi
+          rm -f -- "$task_output"
+          if [ -e "$task_output" ] || [ -L "$task_output" ]; then
+            echo "::error::Cannot capture task output: stale path remains"
+            exit 1
+          fi
+          umask 077
+          : > "$task_output"
+          if [ ! -f "$task_output" ] || [ -L "$task_output" ]; then
+            echo "::error::Cannot capture task output: fixed path is not a regular file"
+            exit 1
+          fi
+          # Only this marker proves the stale path was replaced before task execution.
+          echo "output_ready=true" >> "$GITHUB_OUTPUT"
+
+          set +e
+          # Split TASK into an argv array so task+args are preserved
+          # (e.g. "ci:semgrep golang" → task + arg) WITHOUT triggering pathname
+          # globbing on * / ? / [ that an unquoted $TASK would.
+          read -ra task_args <<< "$TASK"
+          mise run "${task_args[@]}" 2>&1 | tee "$task_output"
+          exit "${PIPESTATUS[0]}"
+        continue-on-error: true
+
+      - name: Remove job-local git config
+        id: gitconfig-cleanup
+        if: always()
+        run: |
+          gitconfig="${RUNNER_TEMP}/mise-task-gitconfig"
+          rm -f -- "$gitconfig"
+          if [ -e "$gitconfig" ] || [ -L "$gitconfig" ]; then
+            echo "::error::Job-local Git config cleanup did not remove the fixed file"
+            exit 1
+          fi
+
+      - name: Sanitize Go cache
+        id: go-cache-sanitize
+        if: always()
+        run: |
+          if [ -z "$RUNNER_TEMP" ] || [[ "$RUNNER_TEMP" == *$'\r'* ]] || [[ "$RUNNER_TEMP" == *$'\n'* ]]; then
+            echo "::error::Cannot sanitize Go cache: RUNNER_TEMP must be non-empty and single-line"
+            exit 1
+          fi
+          if [[ "$RUNNER_TEMP" != /* ]] && [[ ! "$RUNNER_TEMP" =~ ^[A-Za-z]:[\\/].* ]]; then
+            echo "::error::Cannot sanitize Go cache: RUNNER_TEMP must be POSIX absolute or Windows drive-qualified"
+            exit 1
+          fi
+          runner_temp_slashes="${RUNNER_TEMP//\\//}"
+          if [[ "/${runner_temp_slashes#/}/" == */../* ]]; then
+            echo "::error::Cannot sanitize Go cache: RUNNER_TEMP must not contain a '..' path segment"
+            exit 1
+          fi
+
+          runner_temp_base="${RUNNER_TEMP%/}"
+          cache_root="${runner_temp_base}/mise-task-go-cache"
+          if [ -z "$runner_temp_base" ] || [ "$cache_root" = "$RUNNER_TEMP" ] || \
+             [ "$cache_root" != "${RUNNER_TEMP%/}/mise-task-go-cache" ] || \
+             [ "${cache_root%/mise-task-go-cache}" != "$runner_temp_base" ]; then
+            echo "::error::Cannot sanitize Go cache: cache root is not the fixed RUNNER_TEMP child"
+            exit 1
+          fi
+
+          # This assumes a normal runner user and an unshared RUNNER_TEMP; never elevate this traversal.
+          for ancestor in "$cache_root" "$cache_root/mod" "$cache_root/mod/cache"; do
+            if [ -L "$ancestor" ]; then
+              echo "::error::Cannot sanitize Go cache: ancestor is a symlink: $ancestor"
+              exit 1
+            fi
+            if [ -e "$ancestor" ] && [ ! -d "$ancestor" ]; then
+              echo "::error::Cannot sanitize Go cache: ancestor is not a directory: $ancestor"
+              exit 1
+            fi
+          done
+
+          vcs_root="$cache_root/mod/cache/vcs"
+          if [ -L "$vcs_root" ]; then
+            rm -f -- "$vcs_root"
+          elif [ -e "$vcs_root" ]; then
+            if [ ! -d "$vcs_root" ]; then
+              echo "::error::Cannot sanitize Go cache: VCS root is not a directory: $vcs_root"
+              exit 1
+            fi
+            find "$vcs_root" -type d -exec chmod u+w {} +
+            rm -rf -- "$vcs_root"
+          fi
+          if [ -e "$vcs_root" ] || [ -L "$vcs_root" ]; then
+            echo "::error::Go cache sanitation did not remove the fixed VCS root"
+            exit 1
+          fi
+          echo "Go cache VCS sanitation complete."
+
+      - name: Check Go cache content
+        id: go-cache-content
+        if: ${{ always() && steps.go-cache.outputs.enabled == 'true' && steps.go-cache.outputs.remote_cache == 'true' }}
+        run: |
+          has_entries=false
+          for root in "$GOCACHE" "$GOMODCACHE"; do
+            if [ -d "$root" ] && [ -n "$(find "$root" -mindepth 1 -type f -print -quit)" ]; then
+              has_entries=true
+              break
+            fi
+          done
+          echo "has_entries=$has_entries" >> "$GITHUB_OUTPUT"
+          if [ "$has_entries" != "true" ]; then
+            echo "::notice::Remote Go cache save skipped: no cache entries were produced"
+          fi
+
+      - name: Save Go cache
+        id: go-cache-save
+        # Avoid letting a successful non-Go matrix task permanently claim the shared
+        # immutable key with a directory-only archive. The pinned save action is
+        # best-effort for ordinary upload failures: outcome=success confirms only that
+        # the action invocation completed; inspect action warnings for persistence errors.
+        if: ${{ always() && steps.go-cache.outputs.enabled == 'true' && steps.go-cache.outputs.remote_cache == 'true' && steps.go-cache-restore.outputs.cache-hit != 'true' && steps.check.outcome == 'success' && steps.gitconfig-cleanup.outcome == 'success' && steps.go-cache-sanitize.outcome == 'success' && steps.go-cache-content.outcome == 'success' && steps.go-cache-content.outputs.has_entries == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/mise-task-go-cache/build
+            ${{ runner.temp }}/mise-task-go-cache/mod
+            !${{ runner.temp }}/mise-task-go-cache/mod/cache/vcs
+            !${{ runner.temp }}/mise-task-go-cache/mod/cache/vcs/**
+          key: ${{ steps.go-cache-restore.outputs.cache-primary-key }}
+
+      - name: Cleanup Go cache
+        id: go-cache-cleanup
+        if: always()
+        run: |
+          if [ -z "$RUNNER_TEMP" ] || [[ "$RUNNER_TEMP" == *$'\r'* ]] || [[ "$RUNNER_TEMP" == *$'\n'* ]]; then
+            echo "::error::Cannot clean Go cache: RUNNER_TEMP must be non-empty and single-line"
+            exit 1
+          fi
+          if [[ "$RUNNER_TEMP" != /* ]] && [[ ! "$RUNNER_TEMP" =~ ^[A-Za-z]:[\\/].* ]]; then
+            echo "::error::Cannot clean Go cache: RUNNER_TEMP must be POSIX absolute or Windows drive-qualified"
+            exit 1
+          fi
+          runner_temp_slashes="${RUNNER_TEMP//\\//}"
+          if [[ "/${runner_temp_slashes#/}/" == */../* ]]; then
+            echo "::error::Cannot clean Go cache: RUNNER_TEMP must not contain a '..' path segment"
+            exit 1
+          fi
+
+          runner_temp_base="${RUNNER_TEMP%/}"
+          cache_root="${runner_temp_base}/mise-task-go-cache"
+          if [ -z "$runner_temp_base" ] || [ "$cache_root" = "$RUNNER_TEMP" ] || \
+             [ "$cache_root" != "${RUNNER_TEMP%/}/mise-task-go-cache" ] || \
+             [ "${cache_root%/mise-task-go-cache}" != "$runner_temp_base" ]; then
+            echo "::error::Cannot clean Go cache: cache root is not the fixed RUNNER_TEMP child"
+            exit 1
+          fi
+          if [ -e "$cache_root" ] || [ -L "$cache_root" ]; then
+            find "$cache_root" -type d -exec chmod u+w {} +
+            rm -rf -- "$cache_root"
+          fi
+          if [ -e "$cache_root" ] || [ -L "$cache_root" ]; then
+            echo "::error::Go cache cleanup did not remove the fixed cache root"
+            exit 1
+          fi
+          echo "Go cache cleanup complete."
+
+      - name: Job summary
+        if: always()
+        env:
+          JOB_NAME: ${{ inputs.name != '' && inputs.name || inputs.task }}
+          CACHE_ENABLED: ${{ steps.go-cache.outputs.enabled }}
+          REMOTE_CACHE: ${{ steps.go-cache.outputs.remote_cache }}
+          CACHE_HIT: ${{ steps.go-cache-restore.outputs.cache-hit }}
+          CACHE_HAS_ENTRIES: ${{ steps.go-cache-content.outputs.has_entries }}
+          TASK_OUTCOME: ${{ steps.check.outcome }}
+          OUTPUT_READY: ${{ steps.check.outputs.output_ready }}
+          GITCONFIG_CLEANUP_OUTCOME: ${{ steps.gitconfig-cleanup.outcome }}
+          RESTORE_OUTCOME: ${{ steps.go-cache-restore.outcome }}
+          SANITIZE_OUTCOME: ${{ steps.go-cache-sanitize.outcome }}
+          CONTENT_OUTCOME: ${{ steps.go-cache-content.outcome }}
+          SAVE_OUTCOME: ${{ steps.go-cache-save.outcome }}
+          CLEANUP_OUTCOME: ${{ steps.go-cache-cleanup.outcome }}
+        run: |
+          if [ -z "$RUNNER_TEMP" ] || [[ "$RUNNER_TEMP" == *$'\r'* ]] || [[ "$RUNNER_TEMP" == *$'\n'* ]]; then
+            echo "::error::Cannot summarize task output: RUNNER_TEMP must be non-empty and single-line"
+            exit 1
+          fi
+          if [[ "$RUNNER_TEMP" != /* ]] && [[ ! "$RUNNER_TEMP" =~ ^[A-Za-z]:[\\/].* ]]; then
+            echo "::error::Cannot summarize task output: RUNNER_TEMP must be POSIX absolute or Windows drive-qualified"
+            exit 1
+          fi
+          runner_temp_slashes="${RUNNER_TEMP//\\//}"
+          if [[ "/${runner_temp_slashes#/}/" == */../* ]]; then
+            echo "::error::Cannot summarize task output: RUNNER_TEMP must not contain a '..' path segment"
+            exit 1
+          fi
+          runner_temp_base="${RUNNER_TEMP%/}"
+          task_output="${runner_temp_base}/mise-task-output.log"
+          if [ -z "$runner_temp_base" ] || [ "$task_output" != "${RUNNER_TEMP%/}/mise-task-output.log" ] || \
+             [ "${task_output%/mise-task-output.log}" != "$runner_temp_base" ]; then
+            echo "::error::Cannot summarize task output: path is not the fixed RUNNER_TEMP child"
+            exit 1
+          fi
+
+          overall=pass
+          if [ "$TASK_OUTCOME" != "success" ] || [ "$GITCONFIG_CLEANUP_OUTCOME" != "success" ] || \
+             [ "$SANITIZE_OUTCOME" != "success" ] || [ "$CLEANUP_OUTCOME" != "success" ]; then
+            overall=fail
+          fi
+          if [ "$CACHE_ENABLED" = "true" ] && [ "$REMOTE_CACHE" = "true" ] && \
+             [ "$RESTORE_OUTCOME" != "success" ]; then
+            overall=fail
+          fi
+          if [ "$CACHE_ENABLED" = "true" ] && [ "$REMOTE_CACHE" = "true" ] && \
+             [ "$CONTENT_OUTCOME" != "success" ]; then
+            overall=fail
+          fi
+          if [ "$CACHE_ENABLED" = "true" ] && [ "$REMOTE_CACHE" = "true" ] && \
+             [ "$CACHE_HIT" != "true" ] && [ "$CACHE_HAS_ENTRIES" = "true" ] && \
+             [ "$TASK_OUTCOME" = "success" ] && [ "$GITCONFIG_CLEANUP_OUTCOME" = "success" ] && \
+             [ "$SANITIZE_OUTCOME" = "success" ] && [ "$SAVE_OUTCOME" != "success" ]; then
+            overall=fail
+          fi
+
+          capture_output=false
+          output_note="_Task did not run; no output captured._"
+          if { [ "$TASK_OUTCOME" = "success" ] || [ "$TASK_OUTCOME" = "failure" ]; } && \
+             [ "$OUTPUT_READY" = "true" ]; then
+            if [ -f "$task_output" ] && [ ! -L "$task_output" ]; then
+              capture_output=true
+              output_note=""
+            else
+              overall=fail
+              output_note="_Task ran, but no safe job-local output file was available._"
+            fi
+          elif [ "$TASK_OUTCOME" = "success" ] || [ "$TASK_OUTCOME" = "failure" ]; then
+            overall=fail
+            output_note="_Task output capture did not initialize; no output was read._"
+          fi
+
+          output_read_status=0
+          if {
+            echo "## $JOB_NAME"
+            echo
+            if [ "$overall" = "pass" ]; then
+              echo "✅ pass"
+            else
+              echo "❌ fail"
+            fi
+            echo
+            echo "- task: $TASK_OUTCOME"
+            echo "- git config cleanup: $GITCONFIG_CLEANUP_OUTCOME"
+            echo "- remote cache allowed: ${REMOTE_CACHE:-false}"
+            echo "- cache restore: $RESTORE_OUTCOME"
+            echo "- cache sanitize: $SANITIZE_OUTCOME"
+            echo "- cache content: $CONTENT_OUTCOME (entries=${CACHE_HAS_ENTRIES:-false})"
+            echo "- cache save invocation: $SAVE_OUTCOME (best-effort; success does not confirm upload persistence—inspect action warnings)"
+            echo "- cache cleanup: $CLEANUP_OUTCOME"
+            echo
+            echo '<details><summary>output</summary>'
+            echo
+            echo '```'
+            if [ "$capture_output" = "true" ]; then
+              if ! tail -n 300 "$task_output"; then
+                output_read_status=1
+                echo "_Failed to read job-local task output._"
+              fi
+            else
+              echo "$output_note"
+            fi
+            echo '```'
+            echo
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"; then
+            summary_status=0
+          else
+            summary_status=1
+          fi
+          if [ "$output_read_status" -ne 0 ]; then
+            summary_status=1
+          fi
+          set +e
+          rm -f -- "$task_output"
+          cleanup_status=$?
+          if [ -e "$task_output" ] || [ -L "$task_output" ]; then
+            cleanup_status=1
+          fi
+          set -e
+          if [ "$summary_status" -ne 0 ]; then
+            echo "::error::Failed to write the job summary or read job-local task output"
+            exit "$summary_status"
+          fi
+          if [ "$cleanup_status" -ne 0 ]; then
+            echo "::error::Failed to remove the job-local task output"
+            exit "$cleanup_status"
+          fi
+
+      - name: Enforce
+        if: ${{ always() && (steps.check.outcome != 'success' || steps.gitconfig-cleanup.outcome != 'success' || steps.go-cache-sanitize.outcome != 'success' || steps.go-cache-cleanup.outcome != 'success' || steps.go-cache-restore.outcome == 'failure' || steps.go-cache-content.outcome == 'failure' || steps.go-cache-save.outcome == 'failure') }}
+        run: exit 1

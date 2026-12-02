@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+#MISE description="Audit Python deps licenses via pip-licenses (Python-native, more accurate than trivy-license for wheels)"
+#MISE hide=true
+#MISE raw=true
+#USAGE flag "--format <fmt>" help="Output format: markdown / json / csv / plain / html" default="markdown"
+#USAGE flag "--fail-on <licenses>" help="Comma-sep list of disallowed license substrings (e.g., GPL,AGPL)" default=""
+
+set -euo pipefail
+# shellcheck disable=SC2154
+fmt="${usage_format:-markdown}"
+# shellcheck disable=SC2154
+fail_on="${usage_fail_on:-}"
+
+# --fail-on matches each listed name as a case-insensitive substring of a
+# package's License field (pip-licenses' own --fail-on compares whole names), so
+# the JSON report is filtered by a Python check run through uv.
+read -r -d '' check <<'PY' || true
+import json, sys
+
+packages = json.load(sys.stdin)
+banned = [s.strip().upper() for s in sys.argv[1].split(",") if s.strip()]
+hits = [p for p in packages if any(b in (p.get("License") or "").upper() for b in banned)]
+if hits:
+    print("Disallowed licenses found:", file=sys.stderr)
+    for h in hits:
+        print(f"  {h.get('Name')}@{h.get('Version')} -> {h.get('License')}", file=sys.stderr)
+    sys.exit(1)
+print(f"No disallowed licenses ({len(packages)} deps checked).")
+PY
+
+if [ -n "$fail_on" ]; then
+  uvx pip-licenses --format=json | uv run --no-project python -I -c "$check" "$fail_on"
+else
+  uvx pip-licenses --format="$fmt" --with-urls --with-license-file
+fi

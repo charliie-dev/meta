@@ -1,0 +1,6 @@
+rules:
+  unpinned-uses:
+    ignore:
+      # Same-repo self-consumption follows protected main as the promotion boundary.
+      - self-dependency-review.yml:19
+      - self-supply-chain.yml:24

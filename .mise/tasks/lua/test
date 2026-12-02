@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#MISE description="Run Neovim Lua tests: busted when the repository has a .busted file, else nvim -l tests/run.lua"
+#MISE hide=true
+#MISE raw=true
+#USAGE flag "--pattern <filter>" help="busted only: run tests whose name matches the Lua pattern"
+
+# Neovim, busted and nlua come from the consumer's environment (a Nix dev shell or
+# luarocks), because the Neovim version is part of what a plugin tests against.
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/require-tool"
+
+if [ -f .busted ]; then
+  require_tool busted nvim
+  args=()
+  # shellcheck disable=SC2154
+  [ -n "${usage_pattern:-}" ] && args+=(--filter "$usage_pattern")
+  busted ${args[@]+"${args[@]}"}
+elif [ -f tests/run.lua ]; then
+  require_tool nvim
+  if [ -n "${usage_pattern:-}" ]; then
+    echo "::error::--pattern needs busted; tests/run.lua takes no filter" >&2
+    exit 1
+  fi
+  nvim --clean --headless -i NONE -l tests/run.lua
+else
+  echo "::error::no Lua test entry: add a .busted file (busted) or tests/run.lua (nvim -l)" >&2
+  exit 1
+fi

@@ -1,0 +1,685 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: Security SARIF
+
+# Runs the security / IaC scanners that historically only GATED CI (no SARIF
+# export) and uploads their findings to GitHub code scanning (Security > Code
+# scanning), each under a distinct category. Scanners are informational by
+# default; callers may opt into fail-closed gosec enforcement. Callers add a
+# job that `uses:` this workflow.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: false
+        type: string
+        default: ""
+        description: "Git ref to checkout (defaults to event ref)"
+      go_version:
+        required: false
+        type: string
+        default: ""
+        description: >-
+          Go toolchain for gosec/govulncheck. Empty (default) reads the caller's
+          own go.mod so the scan matches what that repo builds with; a literal
+          version overrides it. See the Set up Go step for why not "stable".
+      scan_path:
+        required: false
+        type: string
+        default: "."
+        description: "Directory to scan (trivy config / semgrep root)"
+      run_go:
+        required: false
+        type: boolean
+        default: true
+        description: "Master switch for Go scanners"
+      run_gosec:
+        required: false
+        type: boolean
+        default: true
+        description: "Run gosec when the Go scanner master switch is enabled"
+      run_govulncheck:
+        required: false
+        type: boolean
+        default: true
+        description: "Run govulncheck when the Go scanner master switch is enabled"
+      gosec_blocking:
+        required: false
+        type: boolean
+        default: false
+        description: "Fail closed on gosec findings and operational failures"
+      gosec_on_pull_request:
+        required: false
+        type: boolean
+        default: true
+        description: "Run gosec on pull_request events; false runs it only on other events (for callers whose pull-request gosec gate is a separate mise-task go:sast job)"
+      run_dockerfile:
+        required: false
+        type: boolean
+        default: true
+        description: "Run the Dockerfile scanners (hadolint + trivy config)"
+      run_semgrep:
+        required: false
+        type: boolean
+        default: true
+        description: "Run the semgrep SAST scan"
+      runs_on:
+        description: 'Runner as JSON (e.g., ''"ubuntu-latest"'' or ''"ubuntu-24.04"''). Defaults to the standard GitHub-hosted runner. Must stay Linux (Docker-based actions).'
+        required: false
+        type: string
+        default: '"ubuntu-latest"'
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  security-sarif:
+    # runs_on must stay a Linux runner: this workflow depends on Linux/Docker-based
+    # actions (hadolint-action, trivy-action) and bash scan steps, so it is not
+    # portable to Windows/macOS. Defaults to '"ubuntu-latest"'; callers may pass
+    # another Linux runner label such as '"ubuntu-24.04"'.
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    permissions:
+      contents: read
+      # required by github/codeql-action/upload-sarif to write code-scanning results
+      security-events: write
+      actions: read
+    env:
+      # Fixed derived predicates. run_go remains the master switch: child inputs
+      # cannot re-enable a Go scanner when it is false. gosec_on_pull_request
+      # false drops gosec (and its blocking mode) on pull_request events only; job
+      # env cannot reference sibling env, so the event term is repeated.
+      EFFECTIVE_GOSEC: ${{ inputs.run_go && inputs.run_gosec && (inputs.gosec_on_pull_request || github.event_name != 'pull_request') }}
+      EFFECTIVE_GOVULNCHECK: ${{ inputs.run_go && inputs.run_govulncheck }}
+      EFFECTIVE_ANY_GO: ${{ inputs.run_go && ((inputs.run_gosec && (inputs.gosec_on_pull_request || github.event_name != 'pull_request')) || inputs.run_govulncheck) }}
+      EFFECTIVE_BLOCKING: ${{ inputs.run_go && inputs.run_gosec && inputs.gosec_blocking && (inputs.gosec_on_pull_request || github.event_name != 'pull_request') }}
+    steps:
+      # Establish a blank job-local global Git config before checkout, setup-go,
+      # or any third-party action. Keep the override set after cleanup so later
+      # actions never fall back to runner-global configuration.
+      - name: Initialize isolated Git configuration
+        id: git-isolation
+        shell: bash
+        run: |
+          case "$RUNNER_TEMP" in
+            /*) ;;
+            *) echo "::error::RUNNER_TEMP must be an absolute Linux path"; exit 1 ;;
+          esac
+          case "$RUNNER_TEMP" in
+            *$'\n'*|*$'\r'*) echo "::error::RUNNER_TEMP contains a newline"; exit 1 ;;
+          esac
+          gitconfig="${RUNNER_TEMP}/security-sarif-gitconfig"
+          if [ -e "$gitconfig" ] || [ -L "$gitconfig" ]; then
+            rm -f -- "$gitconfig"
+          fi
+          if [ -e "$gitconfig" ] || [ -L "$gitconfig" ]; then
+            echo "::error::failed to remove stale isolated Git config"
+            exit 1
+          fi
+          umask 077
+          : > "$gitconfig"
+          chmod 0600 "$gitconfig"
+          if [ ! -f "$gitconfig" ] || [ -L "$gitconfig" ] || [ "$(stat -c '%a' "$gitconfig")" != "600" ]; then
+            echo "::error::isolated Git config is not a regular mode-0600 file"
+            exit 1
+          fi
+          {
+            echo "GIT_CONFIG_GLOBAL=${gitconfig}"
+            echo "GOBIN=${RUNNER_TEMP}/security-sarif-bin"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          # The ref is a workflow_call input and may be attacker-influenced;
+          # do not persist the GITHUB_TOKEN into the checkout so later steps
+          # cannot be coerced into using it (CodeQL actions/untrusted-checkout).
+          persist-credentials: false
+
+      # Pure fail-fast gate for the caller-supplied scan_path: reject an empty
+      # value, absolute paths, any '..' segment, and any newline/CR. This runs
+      # before every scanner (steps execute in order), so a path that escapes
+      # the workspace fails the job here instead of letting a scanner read
+      # out-of-tree files and leak their paths into the uploaded SARIF.
+      #
+      # The step ONLY validates -- it does not write the value to $GITHUB_ENV
+      # or $GITHUB_OUTPUT, so there is no user-controlled environment-file write
+      # (avoids CodeQL "env var from user-controlled source" / CRLF env-file
+      # injection). Each shell scanner re-bridges inputs.scan_path through its
+      # own per-step env var instead.
+      #
+      # Failing on a bad path does NOT break the non-blocking contract: an
+      # out-of-workspace scan_path is a CALLER CONFIGURATION error and should be
+      # surfaced loudly, which is distinct from a scanner FINDING (those never
+      # fail the job). Mirrors the allowlist-then-fail input validation used by
+      # the go:dev / go:run atoms.
+      - name: Validate scan path
+        env:
+          RAW_SCAN_PATH: ${{ inputs.scan_path }}
+        run: |
+          if [ -z "$RAW_SCAN_PATH" ]; then
+            echo "::error::scan_path must not be empty (use '.' for the repo root)"
+            exit 1
+          fi
+          case "$RAW_SCAN_PATH" in
+            /*)
+              echo "::error::scan_path must be workspace-relative, not absolute"
+              exit 1
+              ;;
+          esac
+          # Reject '..' only as a complete path segment (parent-dir traversal),
+          # not a literal substring -- pad with leading/trailing '/' so '*/../*'
+          # matches a real ".." segment while legitimate names like 'my..dir'
+          # are allowed.
+          case "/$RAW_SCAN_PATH/" in
+            */../*)
+              echo "::error::scan_path must not contain a '..' path segment"
+              exit 1
+              ;;
+          esac
+          # Reject newline / carriage-return (CRLF env-file / log-injection guard)
+          # by comparing the value against itself with those bytes stripped.
+          if [ "$(printf '%s' "$RAW_SCAN_PATH" | tr -d '\n\r')" != "$RAW_SCAN_PATH" ]; then
+            echo "::error::scan_path must not contain newline or carriage-return characters"
+            exit 1
+          fi
+
+      # ----------------------------------------------------------------------
+      # Go scanners: gosec (SAST) + govulncheck (known vulns). Both must BUILD
+      # the module, so Go is set up first; modules are fetched anonymously.
+      # ----------------------------------------------------------------------
+      # Empty go_version scans on the toolchain the caller's own go.mod declares.
+      # The version file is the repository ROOT go.mod, never scan_path: that
+      # input scopes only trivy config and semgrep, while the Go steps here all
+      # run against the root module with no working-directory. An explicit
+      # go_version still wins. Rationale: CLAUDE.md.
+      - name: Set up Go
+        if: env.EFFECTIVE_ANY_GO == 'true'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ inputs.go_version }}
+          go-version-file: ${{ inputs.go_version == '' && 'go.mod' || '' }}
+          cache: false
+
+      # Consumer repos may vendor (-mod=vendor). Refresh the vendor tree so
+      # both Go scanners can type-check consistently. Preserve its outcome for
+      # fail-closed enforcement without preventing cleanup or uploads.
+      - name: Vendor Go modules
+        id: vendor
+        if: env.EFFECTIVE_ANY_GO == 'true'
+        continue-on-error: true
+        run: |
+          if [ -d vendor ]; then
+            go mod vendor
+          fi
+
+      # gosec is the release binary of the pin below, installed by mise under a
+      # job-private root in RUNNER_TEMP. The install step keeps mise's data,
+      # cache, state and config directories there and stops config discovery
+      # at that root (MISE_CEILING_PATHS), so mise reads only the one-tool
+      # mise.toml written here: the caller's mise configuration and the runner
+      # user's global mise configuration never reach the install. go:sast pins
+      # the same release in its #MISE tools header; the two pins move together.
+      - name: Prepare gosec install
+        id: gosec-prep
+        if: env.EFFECTIVE_GOSEC == 'true'
+        continue-on-error: true
+        run: |
+          mise_root="${RUNNER_TEMP}/security-sarif-mise"
+          if [ -e "$mise_root" ] || [ -L "$mise_root" ]; then
+            rm -rf -- "$mise_root"
+          fi
+          if [ -e "$mise_root" ] || [ -L "$mise_root" ]; then
+            echo "::error::failed to remove stale scanner mise root"
+            exit 1
+          fi
+          umask 077
+          mkdir -m 0700 -- "$mise_root" "${mise_root}/work"
+          if [ ! -d "$mise_root" ] || [ -L "$mise_root" ] || [ "$(stat -c '%a' "$mise_root")" != "700" ]; then
+            echo "::error::scanner mise root is not a regular mode-0700 directory"
+            exit 1
+          fi
+          cat > "${mise_root}/work/mise.toml" <<'MISE_TOML'
+          [tools]
+          "github:securego/gosec" = "v2.30.0"
+          MISE_TOML
+
+      # Same action pin and mise version as mise-task.yml. The action runs mise
+      # in the private work directory only. Presetting MISE_TRUSTED_CONFIG_PATHS
+      # and MISE_YES in the step env keeps the action from exporting its own
+      # defaults for them (the checkout as a trusted config path, auto-confirm)
+      # to later steps; with env, export_path and add_shims_to_path off, later
+      # steps receive only the mise binary directory on PATH and MISE_LOG_LEVEL.
+      # cache: false, so the install never runs a mise or gosec binary restored
+      # from the Actions cache, which other workflow runs can write.
+      # github_token is the job token. The action hands it only to its own mise
+      # process (persist_github_token stays false), and mise attaches it only to
+      # requests for GitHub's API and raw-content hosts. The github backend's
+      # release lookup and attestation check can fall back to the GitHub REST
+      # API, whose anonymous limit is per IP address; without a token a
+      # rate-limited install would fail a blocking gate closed.
+      - name: Install gosec
+        id: gosec-install
+        if: env.EFFECTIVE_GOSEC == 'true' && steps.gosec-prep.outcome == 'success'
+        continue-on-error: true
+        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        env:
+          MISE_DATA_DIR: ${{ runner.temp }}/security-sarif-mise/data
+          MISE_CACHE_DIR: ${{ runner.temp }}/security-sarif-mise/cache
+          MISE_STATE_DIR: ${{ runner.temp }}/security-sarif-mise/state
+          MISE_CONFIG_DIR: ${{ runner.temp }}/security-sarif-mise/config
+          MISE_CEILING_PATHS: ${{ runner.temp }}/security-sarif-mise
+          MISE_TRUSTED_CONFIG_PATHS: ${{ runner.temp }}/security-sarif-mise/work
+          MISE_YES: "1"
+        with:
+          version: "2026.10.25"
+          cache: false
+          working_directory: ${{ runner.temp }}/security-sarif-mise/work
+          env: false
+          export_path: false
+          add_shims_to_path: false
+          github_token: ${{ github.token }}
+
+      - name: Run gosec (SARIF)
+        id: gosec
+        if: env.EFFECTIVE_GOSEC == 'true'
+        continue-on-error: true
+        env:
+          GOSEC_VERSIONS: ${{ steps.gosec-install.outputs.versions }}
+        run: |
+          rm -f -- gosec.sarif
+          if [ -e gosec.sarif ] || [ -L gosec.sarif ]; then
+            echo "::error::failed to remove stale gosec SARIF artifact"
+            exit 1
+          fi
+          echo "sarif_producer_initialized=true" >> "$GITHUB_OUTPUT"
+
+          expected_gobin="${RUNNER_TEMP}/security-sarif-bin"
+          if [ "${GOBIN:-}" != "$expected_gobin" ]; then
+            echo "::error::GOBIN is not the workflow-owned scanner path"
+            exit 1
+          fi
+          if [ -e "$GOBIN" ] || [ -L "$GOBIN" ]; then
+            rm -rf -- "$GOBIN"
+          fi
+          if [ -e "$GOBIN" ] || [ -L "$GOBIN" ]; then
+            echo "::error::failed to remove stale scanner GOBIN"
+            exit 1
+          fi
+          umask 077
+          mkdir -m 0700 -- "$GOBIN"
+          if [ ! -d "$GOBIN" ] || [ -L "$GOBIN" ] || [ "$(stat -c '%a' "$GOBIN")" != "700" ]; then
+            echo "::error::scanner GOBIN is not a regular mode-0700 directory"
+            exit 1
+          fi
+
+          # The release binary type-checks with the go/types of the Go its
+          # release was built with: on a module whose go.mod declares a newer
+          # Go language version, every package reports an error until a gosec
+          # release built with that Go ships. Blocking mode fails on those
+          # errors; informational mode (-no-fail) only logs them.
+          gosec_dir="$(printf '%s' "${GOSEC_VERSIONS:-}" | jq -r '."github:securego/gosec"[0].install_path // empty' 2>/dev/null || true)"
+          case "$gosec_dir" in
+            "${RUNNER_TEMP}/security-sarif-mise/data/installs/"*) ;;
+            *)
+              echo "::error::gosec is not installed under the job-private mise root"
+              exit 1
+              ;;
+          esac
+          gosec_bin="${gosec_dir}/gosec"
+          if [ ! -f "$gosec_bin" ] || [ -L "$gosec_bin" ] || [ ! -x "$gosec_bin" ]; then
+            echo "::error::installed gosec is not a regular non-symlink executable"
+            exit 1
+          fi
+          "$gosec_bin" -version
+          if [ "$EFFECTIVE_BLOCKING" = "true" ]; then
+            "$gosec_bin" -fmt sarif -out gosec.sarif ./...
+          else
+            "$gosec_bin" -fmt sarif -out gosec.sarif -no-fail ./...
+          fi
+
+      # This is a bounded structural precheck, not a claim of complete SARIF
+      # validity. GitHub code scanning remains the authoritative processor.
+      - name: Validate gosec SARIF structure
+        id: gosec-sarif-structure
+        if: ${{ always() && env.EFFECTIVE_GOSEC == 'true' && steps.gosec.outputs.sarif_producer_initialized == 'true' && (steps.gosec.outcome == 'success' || steps.gosec.outcome == 'failure') }}
+        continue-on-error: true
+        run: |
+          if [ ! -s gosec.sarif ] || [ ! -f gosec.sarif ] || [ -L gosec.sarif ]; then
+            echo "::error::gosec.sarif must be a non-empty regular non-symlink file"
+            exit 1
+          fi
+          jq -e '
+            type == "object" and
+            .version == "2.1.0" and
+            (.runs | type == "array" and length > 0) and
+            all(.runs[];
+              (.tool.driver.name | type == "string") and
+              ((has("results") | not) or (.results | type == "array")) and
+              all(.results[]?; type == "object")
+            )
+          ' gosec.sarif >/dev/null
+
+      - name: Run govulncheck (SARIF)
+        id: govulncheck
+        if: env.EFFECTIVE_GOVULNCHECK == 'true'
+        continue-on-error: true
+        run: |
+          rm -f -- govulncheck.sarif
+          if [ -e govulncheck.sarif ] || [ -L govulncheck.sarif ]; then
+            echo "::error::failed to remove stale govulncheck SARIF artifact"
+            exit 1
+          fi
+          echo "sarif_producer_initialized=true" >> "$GITHUB_OUTPUT"
+
+          expected_gobin="${RUNNER_TEMP}/security-sarif-bin"
+          if [ "${GOBIN:-}" != "$expected_gobin" ]; then
+            echo "::error::GOBIN is not the workflow-owned scanner path"
+            exit 1
+          fi
+          if [ ! -e "$GOBIN" ] && [ ! -L "$GOBIN" ]; then
+            umask 077
+            mkdir -m 0700 -- "$GOBIN"
+          fi
+          if [ ! -d "$GOBIN" ] || [ -L "$GOBIN" ] || [ "$(stat -c '%a' "$GOBIN")" != "700" ]; then
+            echo "::error::scanner GOBIN is not a regular mode-0700 directory"
+            exit 1
+          fi
+
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          govulncheck_bin="${GOBIN}/govulncheck"
+          if [ ! -f "$govulncheck_bin" ] || [ -L "$govulncheck_bin" ] || [ ! -x "$govulncheck_bin" ]; then
+            echo "::error::installed govulncheck is not a regular non-symlink executable"
+            exit 1
+          fi
+          # SARIF mode reports findings without a failing exit. Keep the
+          # historical operational-error guard and fail-safe filter semantics.
+          "$govulncheck_bin" -format sarif ./... > govulncheck.sarif || true
+          # Drop GO-2026-5932 only at note level. A warning/error remains visible.
+          python3 - <<'FILTER_PY'
+          import json, os
+          SRC = "govulncheck.sarif"
+          IGNORE = {"GO-2026-5932"}
+          try:
+              with open(SRC, encoding="utf-8") as fh:
+                  data = json.load(fh)
+              def resolved_id(r, rules):
+                  rid = r.get("ruleId")
+                  if rid:
+                      return rid
+                  idx = r.get("ruleIndex")
+                  if not isinstance(idx, int) or idx < 0:
+                      idx = (r.get("rule") or {}).get("index")
+                  if isinstance(idx, int) and 0 <= idx < len(rules):
+                      return rules[idx].get("id")
+                  return None
+              def drop(r, rules):
+                  return resolved_id(r, rules) in IGNORE and r.get("level") == "note"
+              removed = 0
+              for run in data.get("runs", []):
+                  rules = ((run.get("tool") or {}).get("driver") or {}).get("rules", []) or []
+                  before = run.get("results", []) or []
+                  after = [r for r in before if not drop(r, rules)]
+                  removed += len(before) - len(after)
+                  run["results"] = after
+              tmp = SRC + ".tmp"
+              with open(tmp, "w", encoding="utf-8") as fh:
+                  json.dump(data, fh)
+              os.replace(tmp, SRC)
+              print(f"govulncheck-filter: removed {removed} note-level result(s) for {sorted(IGNORE)}")
+          except Exception as e:
+              print(f"govulncheck-filter: skipped ({e}); original SARIF kept")
+          FILTER_PY
+
+      # All Go scans finish before the isolated Git config and scanner binaries
+      # are removed. The fixed GIT_CONFIG_GLOBAL override deliberately remains
+      # set to an absent file, preventing fallback to any runner-global
+      # configuration.
+      - name: Remove job-local Go scan state
+        id: go-scan-cleanup
+        if: always()
+        continue-on-error: true
+        run: |
+          case "$RUNNER_TEMP" in
+            /*) ;;
+            *) echo "::error::RUNNER_TEMP must be an absolute Linux path"; exit 1 ;;
+          esac
+          gitconfig="${RUNNER_TEMP}/security-sarif-gitconfig"
+          scanner_gobin="${RUNNER_TEMP}/security-sarif-bin"
+          scanner_mise="${RUNNER_TEMP}/security-sarif-mise"
+          failed=0
+          if [ "${GIT_CONFIG_GLOBAL:-}" != "$gitconfig" ] || [ "${GOBIN:-}" != "$scanner_gobin" ]; then
+            echo "::error::workflow-owned cleanup overrides do not match"
+            failed=1
+          fi
+          if ! rm -f -- "$gitconfig"; then
+            failed=1
+          fi
+          if ! rm -rf -- "$scanner_gobin"; then
+            failed=1
+          fi
+          if ! rm -rf -- "$scanner_mise"; then
+            failed=1
+          fi
+          if [ -e "$gitconfig" ] || [ -L "$gitconfig" ] || [ -e "$scanner_gobin" ] || [ -L "$scanner_gobin" ] || [ -e "$scanner_mise" ] || [ -L "$scanner_mise" ]; then
+            echo "::error::job-local Go scan state remains after cleanup"
+            failed=1
+          fi
+          exit "$failed"
+
+      - name: Upload gosec SARIF
+        id: gosec-upload
+        if: ${{ always() && env.EFFECTIVE_GOSEC == 'true' && steps.gosec-sarif-structure.outcome == 'success' && steps.go-scan-cleanup.outcome == 'success' }}
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: gosec.sarif
+          category: gosec
+          # In blocking mode the pinned action waits and throws on terminal
+          # processing_status=failed. Its polling API-error and max-tries paths
+          # only warn, so those cases remain best-effort rather than processed.
+          wait-for-processing: ${{ env.EFFECTIVE_BLOCKING == 'true' }}
+
+      - name: Upload govulncheck SARIF
+        id: govulncheck-upload
+        if: ${{ always() && env.EFFECTIVE_GOVULNCHECK == 'true' && steps.govulncheck.outputs.sarif_producer_initialized == 'true' && (steps.govulncheck.outcome == 'success' || steps.govulncheck.outcome == 'failure') && steps.go-scan-cleanup.outcome == 'success' && hashFiles('govulncheck.sarif') != '' }}
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: govulncheck.sarif
+          category: govulncheck
+
+      - name: Remove gosec SARIF artifact
+        id: gosec-sarif-cleanup
+        if: ${{ always() && env.EFFECTIVE_GOSEC == 'true' && steps.gosec.outputs.sarif_producer_initialized == 'true' }}
+        continue-on-error: true
+        run: |
+          failed=0
+          if ! rm -f -- gosec.sarif; then
+            failed=1
+          fi
+          if [ -e gosec.sarif ] || [ -L gosec.sarif ]; then
+            echo "::error::gosec SARIF artifact remains after cleanup"
+            failed=1
+          fi
+          exit "$failed"
+
+      - name: Remove govulncheck SARIF artifact
+        id: govulncheck-sarif-cleanup
+        if: ${{ always() && env.EFFECTIVE_GOVULNCHECK == 'true' && steps.govulncheck.outputs.sarif_producer_initialized == 'true' }}
+        continue-on-error: true
+        run: |
+          failed=0
+          if ! rm -f -- govulncheck.sarif; then
+            failed=1
+          fi
+          if [ -e govulncheck.sarif ] || [ -L govulncheck.sarif ]; then
+            echo "::error::govulncheck SARIF artifact remains after cleanup"
+            failed=1
+          fi
+          exit "$failed"
+
+      # ----------------------------------------------------------------------
+      # semgrep (SAST). Mirrors .mise/tasks/ci/semgrep config selection
+      # (p/ci baseline + go/python/typescript/javascript lang packs), minus
+      # --error so findings never fail the job.
+      # ----------------------------------------------------------------------
+      - name: Run semgrep (SARIF)
+        if: inputs.run_semgrep
+        continue-on-error: true
+        env:
+          # Per-step env bridge: keep inputs.scan_path out of the shell command
+          # text (no ${{ }} interpolation -> no shell injection); the value was
+          # already gated by "Validate scan path" above. Quoted + passed after
+          # `--` so a leading dash is never parsed as a semgrep option.
+          SCAN_PATH: ${{ inputs.scan_path }}
+        run: |
+          # pipx is preinstalled on GitHub-hosted runners and gives an isolated
+          # install (avoids PEP 668 externally-managed-environment failures),
+          # matching the pipx:semgrep tool used by the ci:semgrep mise task.
+          # --force reinstalls cleanly when a reused runner already has semgrep,
+          # instead of erroring out and silently skipping the scan.
+          pipx install --force semgrep
+          # --enable-nosem honours in-repo `nosem` suppression comments, mirroring
+          # .mise/tasks/ci/semgrep (this differs only by dropping --error so
+          # findings populate the Security tab without failing the job). It only
+          # affects the exit code: the SARIF still carries the suppressed findings,
+          # which the next step drops before upload.
+          semgrep scan \
+            --enable-nosem \
+            --config p/ci \
+            --config p/golang \
+            --config p/python \
+            --config p/typescript \
+            --config p/javascript \
+            --sarif --output semgrep.sarif \
+            -- "$SCAN_PATH"
+
+      # Raw Semgrep SARIF marks nosemgrep with kind=inSource and no status.
+      # Drop only unambiguous in-source suppressions before upload
+      # (.github/tests/fixtures/semgrep/README.md).
+      # Keep rejected, underReview, malformed, and unknown suppression formats.
+      # The historical GitHub API export uses state, not this raw input format.
+      # Like the govulncheck filter above, any error keeps the original SARIF.
+      - name: Drop nosemgrep-suppressed results from semgrep SARIF
+        if: always() && inputs.run_semgrep && hashFiles('semgrep.sarif') != ''
+        run: |
+          python3 - <<'FILTER_PY'
+          import json, os
+          SRC = "semgrep.sarif"
+          def is_nosemgrep(suppressions):
+              return isinstance(suppressions, list) and bool(suppressions) and all(
+                  isinstance(s, dict)
+                  and s.get("kind") == "inSource"
+                  and s.get("status", "accepted") == "accepted"
+                  and "state" not in s
+                  for s in suppressions
+              )
+          try:
+              with open(SRC, encoding="utf-8") as fh:
+                  data = json.load(fh)
+              removed = 0
+              for run in data.get("runs", []) or []:
+                  before = run.get("results", []) or []
+                  after = [r for r in before if not is_nosemgrep(r.get("suppressions"))]
+                  removed += len(before) - len(after)
+                  run["results"] = after
+              tmp = SRC + ".tmp"
+              with open(tmp, "w", encoding="utf-8") as fh:
+                  json.dump(data, fh)
+              os.replace(tmp, SRC)
+              print(f"semgrep-filter: removed {removed} nosemgrep-suppressed result(s)")
+          except Exception as e:
+              print(f"semgrep-filter: skipped ({e}); original SARIF kept")
+          FILTER_PY
+
+      - name: Upload semgrep SARIF
+        if: always() && inputs.run_semgrep && hashFiles('semgrep.sarif') != ''
+        # non-blocking: a failed upload must not fail the job (see gosec upload).
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+      # ----------------------------------------------------------------------
+      # IaC / Dockerfile scanners: trivy config (misconfig) + hadolint (lint).
+      # ----------------------------------------------------------------------
+      - name: Run trivy config (SARIF)
+        if: inputs.run_dockerfile
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.2
+          scan-type: config
+          # trivy-action is a third-party action with no shell we control, so the
+          # value goes straight into its `scan-ref` input. Path safety is enforced
+          # by the earlier "Validate scan path" gate, which fails the job before
+          # this step for any absolute / '..' / newline path.
+          scan-ref: ${{ inputs.scan_path }}
+          format: sarif
+          output: trivy-config.sarif
+          exit-code: "0"
+
+      - name: Upload trivy config SARIF
+        if: always() && inputs.run_dockerfile && hashFiles('trivy-config.sarif') != ''
+        # non-blocking: a failed upload must not fail the job (see gosec upload).
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: trivy-config.sarif
+          category: trivy-config
+
+      - name: Run hadolint (SARIF)
+        if: inputs.run_dockerfile
+        continue-on-error: true
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile*
+          recursive: true
+          format: sarif
+          output-file: hadolint.sarif
+          no-fail: true
+
+      - name: Upload hadolint SARIF
+        if: always() && inputs.run_dockerfile && hashFiles('hadolint.sarif') != ''
+        # non-blocking: a failed upload must not fail the job (see gosec upload).
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: hadolint.sarif
+          category: hadolint
+
+      - name: Enforce blocking gosec result
+        id: gosec-enforce
+        if: always() && env.EFFECTIVE_BLOCKING == 'true'
+        env:
+          VENDOR_OUTCOME: ${{ steps.vendor.outcome }}
+          GOSEC_PREP_OUTCOME: ${{ steps.gosec-prep.outcome }}
+          GOSEC_INSTALL_OUTCOME: ${{ steps.gosec-install.outcome }}
+          GOSEC_OUTCOME: ${{ steps.gosec.outcome }}
+          STRUCTURE_OUTCOME: ${{ steps.gosec-sarif-structure.outcome }}
+          SCAN_CLEANUP_OUTCOME: ${{ steps.go-scan-cleanup.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.gosec-upload.outcome }}
+          ARTIFACT_CLEANUP_OUTCOME: ${{ steps.gosec-sarif-cleanup.outcome }}
+        run: |
+          failed=0
+          for outcome in \
+            "$VENDOR_OUTCOME" \
+            "$GOSEC_PREP_OUTCOME" \
+            "$GOSEC_INSTALL_OUTCOME" \
+            "$GOSEC_OUTCOME" \
+            "$STRUCTURE_OUTCOME" \
+            "$SCAN_CLEANUP_OUTCOME" \
+            "$UPLOAD_OUTCOME" \
+            "$ARTIFACT_CLEANUP_OUTCOME"; do
+            if [ "$outcome" != "success" ]; then
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::blocking gosec failed closed; inspect preserved step outcomes"
+            exit 1
+          fi

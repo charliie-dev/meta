@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#MISE description="Run Python tests (pytest, or unittest when pytest is not installed). Modes: default, --coverage (writes coverage.xml), --bench (pytest only)"
+#MISE hide=true
+#MISE raw=true
+#USAGE flag "--coverage" help="Run with coverage (writes coverage.xml)"
+#USAGE flag "--bench" help="Run pytest-benchmark mode (pytest only)"
+#USAGE flag "--pattern <regex>" help="Filter tests by name (pytest -k expression, unittest -k substring or glob)" default=""
+
+# The runner comes from lib/py-env py_test_framework: pytest when the PY_RUNNER
+# environment has it, else the standard library's unittest, which discovers
+# test*.py under PY_TEST_PATHS (PY_TEST_FRAMEWORK overrides the choice).
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/py-env"
+# shellcheck disable=SC2154
+pattern="${usage_pattern:-}"
+
+base=("${PY_RUNNER_ARR[@]}")
+framework=$(py_test_framework)
+
+if [ "$framework" = "pytest" ]; then
+  tests=(pytest "$PY_TEST_PATHS")
+else
+  tests=(unittest)
+  while IFS= read -r a; do
+    tests+=("$a")
+  done < <(py_unittest_args)
+fi
+[ -n "$pattern" ] && tests+=("-k" "$pattern")
+
+if [ "${usage_bench:-false}" = "true" ]; then
+  if [ "$framework" != "pytest" ]; then
+    echo "py:test: --bench runs pytest-benchmark; pytest is not installed through PY_RUNNER ($PY_RUNNER)" >&2
+    exit 1
+  fi
+  "${base[@]}" "${tests[@]}" --benchmark-only
+elif [ "${usage_coverage:-false}" = "true" ]; then
+  "${base[@]}" coverage run -m "${tests[@]}"
+  "${base[@]}" coverage xml -o "$PY_COVERAGE_FILE"
+  "${base[@]}" coverage report
+elif [ "$framework" = "pytest" ]; then
+  "${base[@]}" "${tests[@]}"
+else
+  "${base[@]}" python -m "${tests[@]}"
+fi

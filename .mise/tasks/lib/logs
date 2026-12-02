@@ -1,0 +1,9 @@
+# Shared log functions — sourced by mise tasks, not executable
+# Plain echo to stderr with level prefix; no external tool dependency.
+
+log_step()  { echo "[INFO]  $1" >&2; }
+log_info()  { echo "[INFO]  $1" >&2; }
+log_warn()  { echo "[WARN]  $1" >&2; }
+log_error() { echo "[ERROR] $1" >&2; }
+
+# vim: ft=sh

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Update JS/TS deps via nub update"
+#MISE hide=true
+#MISE raw=true
+#MISE silent="stdout"
+#MISE tools={node="26.13.1",nub="0.11.3"}
+
+nub update

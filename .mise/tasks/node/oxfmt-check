@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#MISE description="Check JS/TS formatting (oxfmt; native binary)"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE depends=["node:install"]
+
+# oxfmt (OXC) — native single-binary formatter, run through `nub exec`.
+# Parallel/opt-in replacement for the prettier-based node:format-check
+# (prettier atom stays). Config fetched from meta configs/; its built-in
+# sortTailwindcss subsumes prettier-plugin-tailwindcss.
+# No pinned version: the bin comes from the consumer's node_modules, so the
+# version is controlled by each repo's package.json devDeps (renovate-bumped,
+# knip-ignored) — avoids @latest drift across repos on beta oxfmt.
+
+# Repo-local .oxfmtrc.json wins; else fetched with retry + fail-loud (see lib/fetch-config).
+source "$(dirname "$0")/../lib/fetch-config"
+fetch_config .oxfmtrc.json
+
+# Warn if oxfmt is missing: `nub exec` runs only node_modules/.bin.
+if [ ! -d "node_modules/oxfmt" ] && ! grep -q '"oxfmt"' package.json 2>/dev/null; then
+  echo ""
+  echo "⚠ oxfmt not found in package.json — nub exec cannot find it."
+  echo "  Pin it so the version is reproducible and renovate-managed:"
+  echo "      nub add -D oxfmt"
+  echo ""
+fi
+
+nub exec oxfmt --check .

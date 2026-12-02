@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#MISE description="Shadow lint JS/TS via oxlint (Rust native); .ts + .vue script — ESLint stays authoritative"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE depends=["node:install"]
+
+# oxlint (OXC) — Rust single-binary linter, run through `nub exec`.
+# Parallel/shadow lint that runs ALONGSIDE the meta ESLint (node:lint-*), not
+# instead of it: oxlint lints .ts + the .vue <script> block fast, but does NOT
+# parse .vue <template>, so ESLint (with eslint-plugin-vue in a Vue package)
+# stays authoritative.
+# --vue-plugin (enabled when "vue" is a dependency) turns on the script-only Vue
+# rules. Warnings are non-blocking (oxlint exits non-zero only on errors).
+# No pinned version: the bin comes from the consumer's node_modules, so the
+# version is controlled by each repo's package.json devDeps (renovate-bumped,
+# knip-ignored) — avoids @latest drift across repos.
+
+# Warn if oxlint is missing: `nub exec` runs only node_modules/.bin.
+if [ ! -d "node_modules/oxlint" ] && ! grep -q '"oxlint"' package.json 2>/dev/null; then
+  echo ""
+  echo "⚠ oxlint not found in package.json — nub exec cannot find it."
+  echo "  Pin it so the version is reproducible and renovate-managed:"
+  echo "      nub add -D oxlint"
+  echo ""
+fi
+
+VUE_FLAG=""
+grep -q '"vue"' package.json 2>/dev/null && VUE_FLAG="--vue-plugin"
+
+nub exec oxlint $VUE_FLAG .

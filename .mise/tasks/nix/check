@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Evaluate the flake's outputs with nix flake check, without building them"
+#MISE hide=true
+#MISE raw=true
+#USAGE flag "--all-systems" help="Check the outputs of every system the flake declares, not only the current one"
+
+# Nix is the consumer's own installation. accept-flake-config is off so a flake's
+# nixConfig (extra substituters, trusted keys) never takes effect unreviewed.
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/require-tool"
+require_tool nix
+
+args=(--option accept-flake-config false flake check --no-build)
+# shellcheck disable=SC2154
+[ "${usage_all_systems:-false}" = "true" ] && args+=(--all-systems)
+nix "${args[@]}"

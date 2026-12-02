@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Install JS deps via nub (frozen lockfile)"
+#MISE hide=true
+#MISE raw=true
+#MISE silent="stdout"
+#MISE tools={node="26.13.1",nub="0.11.3"}
+
+# nub keeps the project's existing lockfile (pnpm-lock.yaml, package-lock.json,
+# yarn.lock, ...) and fails when it is out of date with package.json.
+nub install --frozen-lockfile

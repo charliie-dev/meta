@@ -1,0 +1,24 @@
+# === Editor & OS ===
+.DS_Store
+
+# === Python bytecode from the .github/tests and plugin test runs ===
+__pycache__/
+
+# === Agent & worktree artifacts ===
+.claude
+.worktrees/
+.worktree/
+
+# === hk personal overrides (hk.pkl is the tracked project config) ===
+hk.local.pkl
+docs/plans/
+docs/superpowers/
+
+# === Agent-generated files (kept untracked; CLAUDE.md is the tracked source) ===
+/.codex/config.toml
+/.codex/config.toml.bak
+/AGENTS.md
+
+# === Meta-fetched configs (transient cache) ===
+# Auto-fetched from meta@main by mise/CI
+.commitlintrc.yml

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Type check JS/TS (vue-tsc when present, else tsc)"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE depends=["node:install"]
+
+if [ -f package.json ] && grep -q '"vue-tsc"' package.json; then
+  nub exec vue-tsc -b --noEmit
+else
+  nub exec tsc --noEmit
+fi

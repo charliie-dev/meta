@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Sourced helper. Provides Go version info for ldflags injection.
+# Vars (override via env if needed):
+#   VERSION      from git describe --tags --always --dirty       default: dev
+#   COMMIT       full commit SHA                                  default: unknown
+#   BUILD_DATE   ISO8601 commit timestamp (fallback: date -u)     default: <now>
+#   VERSION_PKG  package holding version vars                     default: see below
+#
+# VERSION_PKG auto-detection (when unset):
+#   - <module>/internal/version  if  internal/version/  exists
+#   - main                       otherwise
+#
+# Exports:
+#   VERSION_LDFLAGS  -ldflags string injecting
+#                    ${VERSION_PKG}.Version, .Commit, .BuildDate
+
+if [ -z "${VERSION_PKG:-}" ]; then
+  _module=$(awk '/^module / {print $2; exit}' go.mod 2>/dev/null || echo "")
+  if [ -n "$_module" ] && [ -d "internal/version" ]; then
+    VERSION_PKG="${_module}/internal/version"
+  else
+    VERSION_PKG="main"
+  fi
+  unset _module
+fi
+
+# Detect renamed env var (COMMIT_DATE → BUILD_DATE) to fail loud instead of
+# silently ignoring stale CI / mise configs that still set the old name.
+# Use ${VAR+x} (not ${VAR:-}) so an explicitly-set-but-empty COMMIT_DATE
+# still trips the guard — being set at all signals a stale config.
+if [ -n "${COMMIT_DATE+x}" ]; then
+  echo "Error: COMMIT_DATE was renamed to BUILD_DATE; set BUILD_DATE (or unset COMMIT_DATE)." >&2
+  exit 1
+fi
+
+: "${VERSION:=$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
+: "${COMMIT:=$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
+: "${BUILD_DATE:=$(git log -1 --format=%cI 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)}"
+
+# Reject whitespace and quote characters in values to prevent ldflags
+# injection — Go's -ldflags parser splits on whitespace, so a value
+# containing a space would be parsed as an extra linker flag.
+# Don't echo the offending value: env vars may carry sensitive data
+# and the error lands in CI logs.
+for _v in VERSION_PKG VERSION COMMIT BUILD_DATE; do
+  if [[ "${!_v}" =~ [[:space:]\"\'] ]]; then
+    echo "Error: $_v contains invalid characters (whitespace or quotes)" >&2
+    exit 1
+  fi
+done
+unset _v
+
+# shellcheck disable=SC2034 # consumed by sourcing script (go/build, go/run)
+VERSION_LDFLAGS="-X ${VERSION_PKG}.Version=${VERSION} -X ${VERSION_PKG}.Commit=${COMMIT} -X ${VERSION_PKG}.BuildDate=${BUILD_DATE}"

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+#MISE description="Run JS/TS tests via vitest, or Node's built-in test runner when the package has no vitest"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE depends=["node:install"]
+
+set -euo pipefail
+
+# The runner follows the package: vitest when it is a dependency (declared in
+# package.json or installed), else `node --test`, which finds the test files by
+# its default patterns and runs .ts ones through Node's type stripping.
+if [ ! -d node_modules/vitest ] && ! grep -q '"vitest"' package.json 2>/dev/null; then
+  node --test
+  exit $?
+fi
+
+# vitest config is repo-specific (setup files, environment tweaks, per-repo
+# localStorage handling differ per project), so it is NOT shared from meta:
+# each consumer commits its own vitest.config.ts at the repo root and vitest
+# auto-discovers it. No META_CONFIG_BASE fetch here.
+
+# Guard: fail loudly if the repo-local vitest/vite config is missing, instead of
+# silently running vitest with defaults (wrong environment / skipped setup).
+have_cfg=0
+for f in vitest.config.* vite.config.*; do
+  if [ -f "$f" ]; then have_cfg=1; break; fi
+done
+if [ "$have_cfg" -eq 0 ]; then
+  echo "node:test: no vitest/vite config found at the repo root. vitest config is repo-local — commit a vitest.config.* (or a vite.config.* that includes a test block)." >&2
+  exit 1
+fi
+
+nub exec vitest run

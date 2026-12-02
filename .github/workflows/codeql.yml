@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: "CodeQL Advanced"
+
+on:
+  push:
+    branches: ["main", "dev"]
+    paths-ignore:
+      - "**/*.md"
+      - "**/*.txt"
+  # No paths-ignore here, deliberately asymmetric with push: the org ruleset's code_scanning
+  # rule waits for a CodeQL result on every PR, and a workflow skipped by a path filter
+  # produces none — a doc-only PR then sits at BLOCKED forever with no check-run to point at
+  # (it never existed, so it is absent from `gh pr checks`).
+  pull_request:
+  schedule:
+    - cron: "0 0 * * 1" # Every Monday 08:00 on UTC+8
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (actions)
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      actions: read
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: actions
+          build-mode: none
+          dependency-caching: true
+          queries: security-extended,security-and-quality
+          # Mirror of the query-filters block in codeql-reusable.yml (#367): this workflow
+          # calls codeql-action directly instead of going through the reusable, so the
+          # exclusion has to be restated here or meta's own self-*.yml `@main` pins keep
+          # raising actions/unpinned-tag (#369). Keep the two blocks identical.
+          config: |
+            query-filters:
+              - exclude:
+                  id: actions/unpinned-tag
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: "/language:actions"

@@ -1,0 +1,94 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: codeql-reusable
+
+on:
+  workflow_call:
+    inputs:
+      matrix-include:
+        description: 'JSON array of {language, build-mode} entries. Example: [{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"manual"}]'
+        required: true
+        type: string
+      go-cgo-enabled:
+        description: 'CGO_ENABLED env (0 or 1) for the Manual Go build step'
+        required: false
+        type: string
+        default: "0"
+      submodules:
+        description: 'Submodule checkout mode: "false", "true", or "recursive". Typed as string (not boolean) so callers can request recursive checkout. Submodules are fetched with github.token, so they must be public or in the calling repository.'
+        required: false
+        type: string
+        default: "false"
+      runs_on:
+        description: 'Runner as JSON (e.g., ''"ubuntu-latest"'' or ''"ubuntu-24.04"''). Defaults to the standard GitHub-hosted runner.'
+        required: false
+        type: string
+        default: '"ubuntu-latest"'
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    permissions:
+      security-events: write
+      packages: read
+      actions: read
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.matrix-include) }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: ${{ inputs.submodules }}
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          dependency-caching: true
+          queries: security-extended,security-and-quality
+          # actions/unpinned-tag flags every `uses: charliie-dev/meta/.github/workflows/*.yml@main`
+          # in every consumer. Pinning our
+          # own meta by branch is a deliberate policy (see the Scorecard dismissals:
+          # "intentional @main pins"); third-party actions are digest-pinned by Renovate
+          # (renovate-preset.json pinDigests), so the query adds nothing here. Excluded
+          # via query-filters rather than dismissed per repo, which would recur on every
+          # new workflow. `queries:` above stays; it overrides only a `queries:` key in
+          # this config, which deliberately has none.
+          config: |
+            query-filters:
+              - exclude:
+                  id: actions/unpinned-tag
+
+      - name: Clear stale shallow Go module VCS cache
+        if: matrix.language == 'go'
+        run: |
+          # dependency-caching restores a shallow git module cache; validating a new
+          # pseudo-version then runs `git fetch --unshallow`, which races on the
+          # restored shallow state ("shallow file has changed since we read it").
+          # Drop the VCS cache so modules fetched over git are re-cloned cleanly each run.
+          gomodcache="$(go env GOMODCACHE)"
+          if [ -n "$gomodcache" ]; then
+            rm -rf "${gomodcache}/cache/vcs" 2>/dev/null || true
+          fi
+
+      - name: Manual Go build for CodeQL
+        if: matrix.language == 'go'
+        env:
+          CGO_ENABLED: ${{ inputs.go-cgo-enabled }}
+          GOOS: linux
+        run: |
+          go mod vendor
+          go build -mod=vendor ./...
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: "/language:${{matrix.language}}"

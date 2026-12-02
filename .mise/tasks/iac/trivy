@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Run Trivy IaC scan on Dockerfiles and compose files; fails on HIGH or CRITICAL misconfigurations"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={trivy="0.76.2"}
+
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/require-tool"
+require_tool trivy
+trivy config --exit-code 1 --severity HIGH,CRITICAL .

@@ -1,0 +1,88 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: Dependency Review
+
+# PR-time dependency review. Runs actions/dependency-review-action, which diffs
+# the base..head of a pull request against the GitHub dependency graph and FAILS
+# the job when the PR introduces a dependency with a known vulnerability at or
+# above `fail_on_severity`, or one carrying a disallowed license. Go go.mod is
+# natively understood by the dependency graph, so no extra setup is required.
+#
+# IMPORTANT: dependency-review-action only operates on `pull_request` /
+# `pull_request_target` events -- it needs the PR base/head refs to diff. Callers
+# MUST invoke this reusable workflow from a workflow that is triggered by
+# `pull_request` (or `pull_request_target`); on any other event the action errors.
+#
+# Caller example (.github/workflows/dependency-review.yml in a consumer repo):
+#   on:
+#     pull_request:
+#   jobs:
+#     dependency-review:
+#       uses: charliie-dev/meta/.github/workflows/dependency-review.yml@main
+on:
+  workflow_call:
+    inputs:
+      fail_on_severity:
+        description: "Minimum vulnerability severity that fails the job (low | moderate | high | critical)"
+        required: false
+        type: string
+        default: "high"
+      comment_summary_in_pr:
+        description: "When to post the review summary as a PR comment (always | on-failure | never)"
+        required: false
+        type: string
+        default: "on-failure"
+      allow_licenses:
+        description: "Comma-separated SPDX allowlist; only these licenses are permitted. Empty = unset (no allowlist). Mutually exclusive with deny_licenses."
+        required: false
+        type: string
+        default: ""
+      # The default is the org license policy's non-free part: licenses that
+      # restrict use, commercial use or modification and so cannot ship in an
+      # AGPL-3.0 project. GPL-2.0-only / LGPL-2.0-only are deliberately absent:
+      # the action's satisfiesAny treats a "-or-later" license as matching the
+      # "-only" entry, so it would also reject AGPL-compatible GPL-2.0-or-later
+      # dependencies. license-inventory.yml reads this default and adds those
+      # two for its weekly check, so this list lives only here.
+      deny_licenses:
+        description: "Comma-separated SPDX denylist; these licenses are rejected. Defaults to the org policy; ignored when allow_licenses is set (the two are mutually exclusive)."
+        required: false
+        type: string
+        default: "SSPL-1.0,BUSL-1.1,Elastic-2.0,FSL-1.1-MIT,FSL-1.1-ALv2,PolyForm-Noncommercial-1.0.0,Hippocratic-2.1,JSON,CC-BY-NC-4.0,CC-BY-NC-SA-4.0,CC-BY-ND-4.0,CC-BY-NC-ND-4.0,CC-BY-NC-3.0,CC-BY-NC-SA-3.0,CC-BY-ND-3.0,CC-BY-NC-ND-3.0,CC-BY-NC-2.5,CC-BY-NC-SA-2.5,CC-BY-ND-2.5,CC-BY-NC-ND-2.5"
+
+permissions:
+  contents: read
+  # required so dependency-review-action can post / update its summary comment
+  pull-requests: write
+
+jobs:
+  dependency-review:
+    # Pinned to ubuntu-latest: dependency-review-action is a Linux/Node action
+    # and this workflow has no OS-specific needs, so there is no configurable
+    # runner input (a configurable runner was a footgun in security-sarif).
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          # No GITHUB_TOKEN is persisted into the checkout: the action reads the
+          # dependency diff from the GitHub API using the job token directly, so
+          # the on-disk checkout never needs credentials (CodeQL
+          # actions/untrusted-checkout hardening).
+          persist-credentials: false
+
+      - name: Dependency Review
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        with:
+          fail-on-severity: ${{ inputs.fail_on_severity }}
+          comment-summary-in-pr: ${{ inputs.comment_summary_in_pr }}
+          # The action reads these via getOptionalInput + parseList: an empty
+          # string is coerced to "unset" (not "allow/deny nothing"). The action
+          # rejects setting both, so a caller's allowlist replaces the default
+          # denylist instead of colliding with it.
+          allow-licenses: ${{ inputs.allow_licenses }}
+          deny-licenses: ${{ inputs.allow_licenses == '' && inputs.deny_licenses || '' }}

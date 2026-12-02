@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+#MISE description="Type check Python via ty (Astral's Rust-based type checker, Beta)"
+#MISE hide=true
+#MISE raw=true
+#MISE depends=["py:install"]
+#USAGE flag "--pyrefly" help="Use Meta's pyrefly instead of Astral's ty"
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/py-env"
+
+# shellcheck disable=SC2154
+# Both ty and pyrefly default to project-checking mode (driven by config) when
+# no path is passed. Pyrefly explicitly ignores `project-excludes` from
+# pyproject.toml when paths are supplied, so omit paths to let per-project
+# excludes (e.g. test/, .venv/) take effect.
+if [ "${usage_pyrefly:-false}" = "true" ]; then
+  uvx pyrefly check
+else
+  uvx ty check
+fi

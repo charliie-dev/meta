@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Lint Dockerfiles with hadolint"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"aqua:hadolint/hadolint"="2.15.1"}
+
+hadolint Dockerfile*

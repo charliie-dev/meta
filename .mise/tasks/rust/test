@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Run Rust tests for every target with the locked dependency graph"
+#MISE hide=true
+#MISE raw=true
+#USAGE flag "--pattern <filter>" help="Run only tests whose name contains the filter"
+
+# The Rust toolchain is the consumer's own (its mise.toml or rust-toolchain.toml), so
+# this atom pins no tool.
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/require-tool"
+require_tool cargo
+
+args=(test --all-targets --locked)
+# shellcheck disable=SC2154
+[ -n "${usage_pattern:-}" ] && args+=("$usage_pattern")
+cargo "${args[@]}"

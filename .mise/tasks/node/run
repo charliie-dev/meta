@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Run a package.json script with optional args. Mirrors 'nub run <script> [args...]'"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE depends=["node:install"]
+#USAGE arg "[args]" var=#true var_min=0 help="nub run args (default: 'dev'). e.g., 'start' or 'dev --port 3001'"
+
+# shellcheck disable=SC2154
+set -euo pipefail
+
+eval "args=(${usage_args:-dev})"
+
+nub run "${args[@]}"

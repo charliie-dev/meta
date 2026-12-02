@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+#MISE description="Scan for leaked secrets (betterleaks; PR gate)"
+#MISE hide=true
+#MISE raw=true
+# Installing this tool verifies its GitHub artifact attestation, which needs a
+# mise build whose embedded Sigstore trust root carries GitHub's current TSA
+# cert (compatibility floor: docs/design-notes/mise-task-invariants.md; the
+# exact pin is mise-task.yml's `version:` input); older builds fail with "TSA
+# timestamp verification failed: no certificate matches issuer and serial
+# number" (jdx/mise#10680 -- the artifact itself is fine). The version pin
+# below is Renovate-managed and safe to bump normally.
+#MISE tools={"github:betterleaks/betterleaks"="1.9.0"}
+set -euo pipefail
+
+# betterleaks: fast, configurable secret scanner from the Gitleaks authors. Used
+# as the PR gate -- its default `--exit-code 1` on findings makes the caller's
+# mise-task.yml "Enforce" step fail CI. --redact keeps secret values out of the
+# CI logs; --no-banner trims noise from the job summary.
+#
+# On a pull_request we preferentially scan only the commits the PR introduces
+# (base..HEAD) so a pre-existing historical leak does not block every unrelated
+# PR; if the base ref is absent and can't be fetched we fall back to a
+# full-history scan (see the guard below). On push / workflow_dispatch we scan
+# the full history. Both require the caller to checkout with fetch-depth: 0:
+# at that depth actions/checkout's refspec is +refs/heads/*:refs/remotes/origin/*,
+# so origin/<base> is already in the local graph and no network access is
+# needed (mise-task.yml checks out with persist-credentials: false, so a git
+# fetch from inside the atom has no credentials on a private repo and fails).
+#
+# Shared allowlist: extend the default rule set and only *subtract* well
+# understood false positives. Two path rules cover vendored third-party code and
+# test fixtures (Go test/mock/testdata; vitest .test/.spec and __tests__).
+# Display copy is subtracted by value, not by path: message-catalog values that
+# contain whitespace, scoped with condition = "AND" to locales/*.toml, and
+# values that are pure CJK UI copy. A value regex silences its literal in every
+# consumer and every path, so add one only for a finding the path rules do not
+# cover, anchor it to that one literal, and delete it once the finding is gone;
+# a value that belongs to one repository and one file is scoped with
+# condition = "AND" to that path (or to the commits that introduced it, which
+# fails closed outside git history).
+#
+# The config is written to a temp file and passed via --config; it cannot sit as
+# a sibling .toml under .mise/tasks/ because mise would mis-parse it as a task
+# definition. Keep every entry narrow -- never allowlist a path that holds real
+# application secrets. Keep the regexes free of tera delimiters ({{, {%, {#):
+# this file is a task script, so mise never templates the heredoc body and they
+# are inert here today, but the same text in a mise-templated context would be
+# rendered rather than matched.
+config="$(mktemp)"
+trap 'rm -f "$config"' EXIT
+cat > "$config" <<'BLCFG'
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Vendored deps and Go test/mock fixtures"
+paths = [
+  '''(^|/)vendor/''',
+  '''_test\.go$''',
+  '''(^|/)mocks?/''',
+  '''(^|/)testdata/''',
+]
+
+[[allowlists]]
+description = "Frontend unit-test fixtures (vitest)"
+paths = [
+  '''\.(test|spec)\.[cm]?[jt]sx?$''',
+  '''(^|/)__tests__/''',
+]
+
+[[allowlists]]
+description = "Message catalogs: a key ending in password (weak_password, ...) holds UI copy, not a credential. condition=AND: only values under a locales/*.toml catalog that contain whitespace, which display copy has and a generated secret does not"
+condition = "AND"
+paths = [ '''(^|/)locales/[^/]+\.toml$''' ]
+regexTarget = "secret"
+regexes = [ '''\s''' ]
+
+[[allowlists]]
+description = "Pure CJK UI copy (zh-TW display strings next to a password field); any ASCII letter in the value defeats it"
+regexTarget = "secret"
+regexes = [
+  '''^[\s\d，、。：；（）「」]*\p{Han}[\p{Han}\s\d，、。：；（）「」]*$''',
+]
+BLCFG
+common=(git . --redact --no-banner --config "$config")
+
+if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
+  # Use origin/<base> from the checkout when it is already there; fetch it only
+  # when absent (a shallow or single-branch checkout). On fetch failure
+  # (missing ref / no credentials) fall back to a full-history scan: running a
+  # range scan against an absent base ref would fail for a reason unrelated to
+  # any leak. Merge commits are intentionally NOT excluded so secrets
+  # introduced while resolving a conflict are still caught.
+  if git rev-parse --verify --quiet "origin/${GITHUB_BASE_REF}^{commit}" >/dev/null \
+     || git fetch --no-tags --quiet origin \
+        "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"; then
+    betterleaks "${common[@]}" --log-opts="origin/${GITHUB_BASE_REF}..HEAD"
+  else
+    echo "::warning::could not fetch base ref '${GITHUB_BASE_REF}'; scanning full history instead"
+    betterleaks "${common[@]}"
+  fi
+else
+  betterleaks "${common[@]}"
+fi

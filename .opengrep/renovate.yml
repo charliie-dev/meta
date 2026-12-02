@@ -1,0 +1,97 @@
+rules:
+  - id: meta-renovate-minimum-release-age
+    languages: [json]
+    severity: ERROR
+    message: Renovate minimumReleaseAge must be at least 3 days; disabled waits are not allowed except null in a package rule scoped to exactly the docker datasource. Use an integer number of days.
+    paths:
+      include:
+        - '**/renovate.json'
+        - '**/.renovaterc.json'
+        - '**/renovate-preset.json'
+    pattern-either:
+      - patterns:
+          - pattern: '"minimumReleaseAge": $AGE'
+          - pattern-not: '"minimumReleaseAge": "$DAYS"'
+          - pattern-not: '"minimumReleaseAge": null'
+      # The exemption: a top-level packageRules entry scoped to exactly the docker datasource
+      # may reset the wait with null. Docker Hub dates an image by its tag's last push, which
+      # re-pushes keep restarting, and other registries report no date at all; the preset's
+      # rule that uses this explains which images it covers. The null branches flag a null
+      # outside such an object, one in such an object that is no packageRules element (a root
+      # config or another array), any null in an object that is the value of a key (an
+      # update-type block), and one in a packageRules array that an object holds when that
+      # object is the value of a key or an array element. The exemption thus reaches only an
+      # entry of the root packageRules array.
+      - patterns:
+          - pattern: '"minimumReleaseAge": null'
+          - pattern-not-inside: '{ ..., "matchDatasources": ["docker"], ..., "minimumReleaseAge": null, ... }'
+      - patterns:
+          - pattern: '"minimumReleaseAge": null'
+          - pattern-inside: '{ ..., "matchDatasources": ["docker"], ..., "minimumReleaseAge": null, ... }'
+          - pattern-not-inside: '"packageRules": [..., { ..., "matchDatasources": ["docker"], ..., "minimumReleaseAge": null, ... }, ...]'
+      - patterns:
+          - pattern: '"minimumReleaseAge": null'
+          - pattern-inside: '"$KEY": { ..., "minimumReleaseAge": null, ... }'
+      - patterns:
+          - pattern: '"minimumReleaseAge": null'
+          - pattern-inside: '"$KEY": { ..., "packageRules": [..., { ..., "minimumReleaseAge": null, ... }, ...], ... }'
+      - patterns:
+          - pattern: '"minimumReleaseAge": null'
+          - pattern-inside: '[..., $HOLDER, ...]'
+          - metavariable-pattern:
+              metavariable: $HOLDER
+              pattern: '{ ..., "packageRules": [..., { ..., "minimumReleaseAge": null, ... }, ...], ... }'
+          - focus-metavariable: $HOLDER
+      - patterns:
+          - pattern: '"minimumReleaseAge": "$AGE"'
+          - metavariable-regex:
+              metavariable: $AGE
+              regex: '^(?!\d+ days?$)'
+      - patterns:
+          - pattern: '"minimumReleaseAge": "$AGE"'
+          - metavariable-pattern:
+              metavariable: $AGE
+              language: generic
+              patterns:
+                - pattern-regex: '^(?P<DAYS>\d+) days?$'
+                - metavariable-comparison:
+                    metavariable: $DAYS
+                    comparison: int($DAYS) < 3
+
+  # OpenGrep preserves Unicode escapes in property names rather than decoding
+  # them. Canonical keys keep age and preset checks from missing those fields.
+  - id: meta-renovate-escaped-key
+    languages: [json]
+    severity: ERROR
+    message: Use unescaped Renovate property names so release-age and preset checks can inspect them.
+    paths:
+      include:
+        - '**/renovate.json'
+        - '**/.renovaterc.json'
+        - '**/renovate-preset.json'
+    patterns:
+      - pattern: '"$KEY": $VALUE'
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: '.*\\u.*'
+
+  # Inheritance is trusted only through the sole approved preset, without
+  # ignorePresets. The root match excludes comments for structural containment.
+  - id: meta-renovate-missing-default-age
+    languages: [json]
+    severity: ERROR
+    message: Set a minimumReleaseAge default of at least 3 days or extend only the checked charliie-dev/meta Renovate preset without ignorePresets.
+    paths:
+      include:
+        - '**/renovate.json'
+        - '**/.renovaterc.json'
+        - '**/renovate-preset.json'
+    patterns:
+      - pattern-not-inside: '{ ..., "minimumReleaseAge": $AGE, ... }'
+      - pattern-either:
+          - patterns:
+              - pattern-regex: '(?s)\A(?:\s|//[^\r\n]*|/\*.*?\*/)*\K\{'
+              - pattern-not-inside: '{ ..., "extends": ["github>charliie-dev/meta:renovate-preset"], ... }'
+          - patterns:
+              - pattern-regex: '(?s)\A(?:\s|//[^\r\n]*|/\*.*?\*/)*\K\{'
+              - pattern-inside: '{ ..., "ignorePresets": $IGNORED, ... }'

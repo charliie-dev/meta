@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+#MISE description="Lint JS/TS (read-only)"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE depends=["node:install"]
+
+# Repo-local eslint.config.js wins; else fetched with retry + fail-loud (see lib/fetch-config).
+source "$(dirname "$0")/../lib/fetch-config"
+fetch_config eslint.config.js
+
+# Warn if eslint plugins required by shared config are missing. The shared
+# config adds the Vue plugins only for a package that depends on vue and uses
+# typescript-eslint otherwise; this is the same package.json test.
+REQUIRED_PLUGINS=(eslint-plugin-security)
+if node -e 'try{const p=require(process.cwd()+"/package.json");process.exit(["dependencies","devDependencies","peerDependencies"].some(f=>p[f]&&Object.hasOwn(p[f],"vue"))?0:1)}catch{process.exit(1)}'; then
+  REQUIRED_PLUGINS+=(eslint-plugin-vue '@vue/eslint-config-typescript')
+else
+  REQUIRED_PLUGINS+=(typescript-eslint)
+fi
+missing=()
+for pkg in "${REQUIRED_PLUGINS[@]}"; do
+  if [ ! -d "node_modules/$pkg" ] && ! grep -q "\"$pkg\"" package.json 2>/dev/null; then
+    missing+=("$pkg")
+  fi
+done
+if [ ${#missing[@]} -gt 0 ]; then
+  echo ""
+  echo "⚠ Missing eslint plugins (required by shared config):"
+  for p in "${missing[@]}"; do echo "  - $p"; done
+  echo ""
+  echo "  Install:"
+  echo "      nub add -D ${missing[*]}"
+  echo ""
+fi
+
+nub exec eslint .

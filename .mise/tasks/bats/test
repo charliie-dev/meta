@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+#MISE description="Run bats test files under tests/ (or the given paths), recursively"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"aqua:bats-core/bats-core"="1.14.0"}
+#USAGE flag "--filter <regex>" help="Run only tests whose name matches the regex"
+#USAGE arg "[paths]..." help="Test files or directories (default: tests)"
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/require-tool"
+require_tool bats
+
+paths=()
+# shellcheck disable=SC2154
+if [ -n "${usage_paths:-}" ]; then
+  # usage passes a variadic arg as one shell-quoted string.
+  eval "paths=(${usage_paths})"
+else
+  paths=(tests)
+fi
+args=(--recursive)
+# shellcheck disable=SC2154
+[ -n "${usage_filter:-}" ] && args+=(--filter "$usage_filter")
+bats "${args[@]}" "${paths[@]}"

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Lint GitHub Actions workflow YAML files with actionlint"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"aqua:rhysd/actionlint"="1.7.12"}
+
+actionlint

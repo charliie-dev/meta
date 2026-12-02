@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/skills/review-loop/scripts/loop-guard.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

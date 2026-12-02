@@ -1,0 +1,57 @@
+[settings]
+jobs = 16
+task.output = "keep-order"
+
+# ------------------------------------------------------------------------------
+# Tools needed by mise tasks are declared inline via `#MISE tools={...}` in each
+# task file under `.mise/tasks/`. Only project-level tools (not consumed by any
+# task) belong here.
+[tools]
+act = "latest"
+# hk.pkl's pre-commit secret scan; hk builtins invoke the tool but do not
+# install it. ci:betterleaks pins its own copy inline for the PR gate.
+betterleaks = "1.9.0"
+
+# ------------------------------------------------------------------------------
+[task_config]
+includes = [".mise/tasks"]
+
+# ==============================================================================
+#  CI Tasks
+# ==============================================================================
+[tasks.ci]
+description = "Run all CI checks"
+depends = ["iac:trivy", "ci:meta-semgrep"]
+
+# Meta-only age policy; consumers keep the shared ci:semgrep defaults.
+[tasks."ci:meta-semgrep"]
+description = "OpenGrep p/ci with meta's Renovate release-age policy"
+hide = true
+tools = { "github:opengrep/opengrep" = "2.0.0" }
+run = """
+opengrep scan --error --enable-nosem --config p/ci \
+  --exclude-rule package_managers.renovate.renovate-missing-minimum-release-age.renovate-missing-minimum-release-age \
+  --config .opengrep/renovate.yml .
+"""
+
+# Full validation gate (`mise run all`); the hk pre-push hook runs it. Config repo
+# has no build/test — validation covers the mise graph, task shell, workflow YAML,
+# and high-severity Zizmor findings plus the ci scans. All steps are read-only (no
+# working-tree drift), so they run in parallel. Secret scans run as their own hk
+# and CI steps, so they are not duplicated here.
+[tasks.all]
+description = "Validation gate: task/workflow definitions + ci scans"
+depends = [
+  "mise:validate",
+  "iac:actionlint",
+  "iac:shellcheck",
+  "iac:zizmor",
+  "ci",
+]
+
+# ==============================================================================
+#  SBOM Tasks
+# ==============================================================================
+[tasks.sbom]
+description = "Run full SBOM pipeline (generate, enrich, scan)"
+depends = ["sbom:trivy", "sbom:grype"]

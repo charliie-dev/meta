@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+#MISE description="Format every tracked .nix file with nixfmt in place"
+#MISE hide=true
+#MISE raw=true
+
+# nixfmt comes from the consumer's environment (nixpkgs has no mise registry entry).
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/require-tool"
+require_tool nixfmt
+
+files=()
+while IFS= read -r -d '' file; do
+  files+=("$file")
+done < <(git ls-files -z -- '*.nix')
+[ "${#files[@]}" -eq 0 ] || nixfmt "${files[@]}"

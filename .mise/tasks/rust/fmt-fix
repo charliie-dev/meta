@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Format Rust code with rustfmt in place"
+#MISE hide=true
+#MISE raw=true
+
+# rustfmt comes with the consumer's Rust toolchain; this atom pins no tool.
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/require-tool"
+require_tool cargo
+
+cargo fmt --all

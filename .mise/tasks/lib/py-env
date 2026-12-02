@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Sourced helper. Sets defaults for Python atoms.
+# Vars (override via env if needed):
+#   PY_RUNNER         tool runner prefix          default: "uv run --group test"
+#                     when pyproject.toml declares a test dependency group
+#                     (the py:install check), else "uv run"
+#   PY_TEST_PATHS     test target paths           default: tests/ if exists, else .
+#   PY_TEST_FRAMEWORK pytest or unittest          default: py_test_framework
+#   PY_LINT_PATHS     ruff/dead-code/complexity   default: .
+#                     (typecheck does not use this; ty/pyrefly drive
+#                      includes/excludes from pyproject.toml [tool.ty.src] /
+#                      [tool.pyrefly] project-excludes)
+#   PY_BANDIT_PATHS   bandit target paths         default: .
+#   PY_BANDIT_EXCLUDE bandit exclude paths        default: ./.venv,./tests,./test
+#   PY_COVERAGE_FILE  coverage output file        default: coverage.xml
+
+if [ -z "${PY_RUNNER:-}" ]; then
+  if [ -f pyproject.toml ] && grep -q '\[dependency-groups\]' pyproject.toml && grep -q '^test' pyproject.toml; then
+    PY_RUNNER="uv run --group test"
+  else
+    PY_RUNNER="uv run"
+  fi
+fi
+: "${PY_LINT_PATHS:=.}"
+: "${PY_BANDIT_PATHS:=.}"
+: "${PY_BANDIT_EXCLUDE:=./.venv,./tests,./test}"
+: "${PY_COVERAGE_FILE:=coverage.xml}"
+
+if [ -z "${PY_TEST_PATHS:-}" ]; then
+  if [ -d "tests" ]; then
+    PY_TEST_PATHS="tests"
+  else
+    PY_TEST_PATHS="."
+  fi
+fi
+
+# Split runner into array for safe expansion. Unquoted on purpose so
+# "uv run --group test" splits into 4 argv elements; quoting collapses it
+# into a single element and breaks "${PY_RUNNER_ARR[@]}" consumers.
+# SC2034: consumed by sibling tasks that source this helper.
+# shellcheck disable=SC2206,SC2034
+PY_RUNNER_ARR=($PY_RUNNER)
+
+# py_test_framework: the runner for the project's tests -- PY_TEST_FRAMEWORK
+# when set (pytest or unittest), else pytest when the PY_RUNNER environment can
+# import it, else the standard library's unittest.
+py_test_framework() {
+  case "${PY_TEST_FRAMEWORK:-}" in
+    pytest | unittest)
+      printf '%s\n' "$PY_TEST_FRAMEWORK"
+      return 0
+      ;;
+    "") ;;
+    *)
+      echo "py-env: PY_TEST_FRAMEWORK must be pytest or unittest, got '$PY_TEST_FRAMEWORK'" >&2
+      return 1
+      ;;
+  esac
+  if "${PY_RUNNER_ARR[@]}" python -c 'import pytest' >/dev/null 2>&1; then
+    echo pytest
+  else
+    echo unittest
+  fi
+}
+
+# py_unittest_args: the `python -m unittest` arguments that run PY_TEST_PATHS --
+# discovery under a directory, else the named test module or file.
+py_unittest_args() {
+  if [ -d "$PY_TEST_PATHS" ]; then
+    printf '%s\n' discover -s "$PY_TEST_PATHS"
+  else
+    printf '%s\n' "$PY_TEST_PATHS"
+  fi
+}

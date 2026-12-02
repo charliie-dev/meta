@@ -1,0 +1,47 @@
+{
+  "name": "charliie-dev-meta",
+  "owner": {
+    "name": "charliie-dev"
+  },
+  "metadata": {
+    "description": "charliie-dev 的 Claude Code plugins：Copilot review loop 與 PR token 用量留言",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "copilot-tools",
+      "source": "./plugins/copilot-tools",
+      "version": "0.5.112",
+      "description": "GitHub Copilot adjacent tools — /copilot-tools:review-loop observes ruleset-triggered Copilot and GitHub Advanced Security reviews through specialized subagents, fact-checking every published finding and adversarially re-verifying fixes before push",
+      "author": {
+        "name": "charliie-dev"
+      },
+      "keywords": [
+        "copilot",
+        "github",
+        "pr-review",
+        "code-review",
+        "review-loop",
+        "github-advanced-security"
+      ],
+      "category": "development"
+    },
+    {
+      "name": "pr-token-usage",
+      "source": "./plugins/pr-token-usage",
+      "version": "0.1.0",
+      "description": "把 PR head branch 的 Claude Code token 用量統計成 PR 留言 — 先預覽，使用者明確同意後才貼出，貼出內容與預覽完全相同",
+      "author": {
+        "name": "charliie-dev"
+      },
+      "keywords": [
+        "github",
+        "pull-request",
+        "token-usage",
+        "claude-code",
+        "gh-cli"
+      ],
+      "category": "development"
+    }
+  ]
+}

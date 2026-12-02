@@ -1,0 +1,420 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "charliie-dev Renovate preset. registryAliases declares dhi.io as a standalone Docker registry; without this Renovate would parse 'dhi.io/python' as Docker Hub user 'dhi.io' and query index.docker.io. See https://github.com/renovatebot/renovate/discussions/40077",
+  "extends": [
+    "config:recommended",
+    ":timezone(Asia/Taipei)",
+    "schedule:earlyMondays",
+    "github>charliie-dev/meta:renovate-gomod-tidy"
+  ],
+  "registryAliases": {
+    "dhi.io": "dhi.io"
+  },
+  "minimumReleaseAge": "7 days",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update air (air-verse/air) version pinned in dev compose `go install`",
+      "managerFilePatterns": [
+        "/(^|/)compose\\.ya?ml$/",
+        "/(^|/)deploy/compose\\.[^/]*\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "go install github\\.com/air-verse/air@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "air-verse/air",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Update aqua:/github:-prefixed tool versions pinned in mise task headers (#MISE tools={...}). Matches digit-leading versions only, so a `=\"latest\"` header is never rewritten.",
+      "managerFilePatterns": [
+        "/(^|/)\\.mise/tasks/.+$/"
+      ],
+      "matchStringsStrategy": "any",
+      "matchStrings": [
+        "\"aqua:(?<packageName>[^\"]+)\"=\"(?<currentValue>\\d[^\"]*)\"",
+        "\"github:(?<packageName>[^\"]+)\"=\"(?<currentValue>\\d[^\"]*)\""
+      ],
+      "depNameTemplate": "{{{packageName}}}",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the nub version pinned in mise task headers (mise's nub maps to github:nubjs/nub, whose tags are v<ver>)",
+      "managerFilePatterns": [
+        "/(^|/)\\.mise/tasks/.+$/"
+      ],
+      "matchStrings": [
+        "nub=\"(?<currentValue>\\d[^\"]*)\""
+      ],
+      "depNameTemplate": "nubjs/nub",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the Node.js version pinned in mise task headers next to nub (nub needs node at run time)",
+      "managerFilePatterns": [
+        "/(^|/)\\.mise/tasks/.+$/"
+      ],
+      "matchStrings": [
+        "[{,]\\s*node=\"(?<currentValue>\\d[^\"]*)\""
+      ],
+      "depNameTemplate": "node",
+      "datasourceTemplate": "node-version"
+    },
+    {
+      "customType": "regex",
+      "description": "Toolchain versions handed to the reusable workflows (go-release / security-sarif / image-release …) as plain string inputs, e.g. `go_version: \"x.y.z\" # renovate: datasource=golang-version depName=go`. No built-in manager reads workflow inputs, so without this the CI and release toolchain silently stays behind the version the repo pins for that toolchain. A regex manager cannot see YAML structure, so the input must carry the trailing `# renovate: datasource=<ds> depName=<dep>` marker and only marked lines are managed; the marker must not be written inside a block scalar (`run: |` body), because the regex would manage that text too. The ci:toolchain-pins atom reads every structural *_version key, marked or not, skips block scalars, and fails on drift. Documentation deliberately states no toolchain version, so there is no README manager to keep in step.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\n)[ \\t]*(?:-[ \\t]+)?[a-z]+_version:[ \\t]*[\"']?(?<currentValue>\\d+(?:\\.\\d+)*)[\"']?[ \\t]*#[ \\t]*renovate:[ \\t]*datasource=(?<datasource>\\S+)[ \\t]+depName=(?<depName>\\S+)(?:[ \\t]+versioning=(?<versioning>\\S+))?"
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "go.work's `toolchain goX.Y.Z` line. In workspace mode Go and mise select the toolchain from go.work rather than go.mod, and the gomod manager reads only go.mod, so without this a tracked go.work toolchain stays behind the go toolchain group. The extracted dep is named go with the golang-version datasource, so it joins that group; the go directive is the workspace's minimum language version and is left alone, like the gomod default for go.mod. ci:toolchain-pins compares the same line.",
+      "managerFilePatterns": [
+        "/(^|/)go\\.work$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\n)[ \\t]*toolchain[ \\t]+go(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "go",
+      "datasourceTemplate": "golang-version",
+      "depTypeTemplate": "toolchain"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the hk Pkl package pins in hk.pkl: the Config.pkl `amends` URL and the Builtins.pkl `import` URL, both of the form `package://github.com/jdx/hk/releases/download/v<ver>/hk@<ver>#/…`. No native manager reads Pkl, and hk requires the Config and Builtins URLs to name the same package version. The match spans the whole URL prefix, so the release tag and the `hk@` package version are replaced together, and every URL resolves to the same dependency, so they land in one branch. The preset carries it because consumers copy hk.pkl verbatim (README「本機 git hooks」); it matches an `hk.pkl` file at any depth and nothing else, so a repo without that file is unaffected.",
+      "managerFilePatterns": [
+        "/(^|/)(?:\\.config/)?hk\\.pkl$/"
+      ],
+      "matchStrings": [
+        "package://github\\.com/jdx/hk/releases/download/v(?<currentValue>\\d+\\.\\d+\\.\\d+)/hk@\\d+\\.\\d+\\.\\d+#/"
+      ],
+      "depNameTemplate": "jdx/hk",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Group Go module updates (dashboard-only, no PR until approved)",
+      "matchManagers": [
+        "gomod"
+      ],
+      "groupName": "go dependencies",
+      "commitMessagePrefix": "chore(go.deps):",
+      "labels": [
+        "dependencies",
+        "go"
+      ],
+      "automerge": false,
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Group GitHub Actions updates",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "github-actions dependencies",
+      "commitMessagePrefix": "chore(ci.deps):",
+      "labels": [
+        "dependencies",
+        "github-actions"
+      ],
+      "automerge": false,
+      "assignees": [
+        "charliie-dev"
+      ]
+    },
+    {
+      "description": "Group Docker updates",
+      "matchManagers": [
+        "dockerfile",
+        "docker-compose"
+      ],
+      "groupName": "docker dependencies",
+      "commitMessagePrefix": "chore(docker.deps):",
+      "labels": [
+        "dependencies",
+        "docker"
+      ],
+      "automerge": false,
+      "assignees": [
+        "charliie-dev"
+      ]
+    },
+    {
+      "description": "Pin Dockerfile and Docker Compose base image digests (OpenSSF Scorecard Pinned-Dependencies). Scoped to the dockerfile + docker-compose managers so both keep an immutable digest alongside the readable tag; github-actions is intentionally left unpinned so the mutable charliie-dev/meta reusables can keep using @main.",
+      "matchManagers": [
+        "dockerfile",
+        "docker-compose"
+      ],
+      "pinDigests": true
+    },
+    {
+      "description": "Group npm updates, whichever lockfile nub keeps (dashboard-only, no PR until approved)",
+      "matchManagers": [
+        "npm"
+      ],
+      "groupName": "npm dependencies",
+      "commitMessagePrefix": "chore(npm.deps):",
+      "labels": [
+        "dependencies",
+        "npm"
+      ],
+      "automerge": false,
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Group Python updates (dashboard-only, no PR until approved)",
+      "matchManagers": [
+        "pep621",
+        "poetry",
+        "pip_requirements",
+        "pipenv",
+        "setup-cfg"
+      ],
+      "groupName": "python dependencies",
+      "commitMessagePrefix": "chore(py.deps):",
+      "labels": [
+        "dependencies",
+        "python"
+      ],
+      "automerge": false,
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Group mise and pyenv dev tool updates",
+      "matchManagers": [
+        "mise",
+        "pyenv"
+      ],
+      "groupName": "mise dev tools",
+      "commitMessagePrefix": "chore(mise.tools):",
+      "labels": [
+        "dependencies",
+        "mise"
+      ],
+      "automerge": false,
+      "assignees": [
+        "charliie-dev"
+      ]
+    },
+    {
+      "description": "Look mise `conda:` tools up in conda-forge, the channel mise installs them from by default. Renovate's mise manager hands the conda datasource the bare package name, which api.anaconda.org answers with 404, and mise rejects every mise.toml spelling that carries the channel in the name (https://github.com/renovatebot/renovate/discussions/46974). A name that already carries a channel is left alone; a repository whose mise `conda.channel` is not conda-forge overrides this rule in its own renovate.json.",
+      "matchManagers": [
+        "mise"
+      ],
+      "matchDatasources": [
+        "conda"
+      ],
+      "matchPackageNames": [
+        "!/\\//"
+      ],
+      "overridePackageName": "conda-forge/{{{packageName}}}"
+    },
+    {
+      "description": "mise task-header tools (custom regex): strip leading v from release tags",
+      "matchDepNames": [
+        "golangci/golangci-lint",
+        "hadolint/hadolint",
+        "rhysd/actionlint",
+        "anchore/syft",
+        "charmbracelet/gum",
+        "snyk/parlay",
+        "nubjs/nub"
+      ],
+      "extractVersion": "^v(?<version>.+)$"
+    },
+    {
+      "description": "mise task-header tools (custom regex): strip jq- prefix from jq tags",
+      "matchDepNames": [
+        "jqlang/jq"
+      ],
+      "extractVersion": "^jq-(?<version>.+)$"
+    },
+    {
+      "description": "Group mise task-header tool pins (.mise/tasks/* #MISE tools={...}); a consuming repository may move a tool into its own rule (meta does for its scanners)",
+      "matchDepNames": [
+        "golangci/golangci-lint",
+        "hadolint/hadolint",
+        "rhysd/actionlint",
+        "anchore/syft",
+        "charmbracelet/gum",
+        "jqlang/jq",
+        "astral-sh/uv",
+        "snyk/parlay",
+        "nubjs/nub"
+      ],
+      "groupName": "mise task tools",
+      "commitMessagePrefix": "chore(mise.tasks):",
+      "labels": [
+        "dependencies",
+        "mise"
+      ],
+      "automerge": false,
+      "assignees": [
+        "charliie-dev"
+      ]
+    },
+    {
+      "description": "Group Helm chart updates",
+      "matchManagers": [
+        "helmv3",
+        "helm-values",
+        "helmfile"
+      ],
+      "groupName": "helm dependencies",
+      "commitMessagePrefix": "chore(helm.deps):",
+      "labels": [
+        "dependencies",
+        "helm"
+      ],
+      "automerge": false,
+      "assignees": [
+        "charliie-dev"
+      ]
+    },
+    {
+      "description": "Group Kubernetes manifest updates",
+      "matchManagers": [
+        "kubernetes",
+        "flux",
+        "argocd"
+      ],
+      "groupName": "k8s dependencies",
+      "commitMessagePrefix": "chore(k8s.deps):",
+      "labels": [
+        "dependencies",
+        "k8s"
+      ],
+      "automerge": false,
+      "assignees": [
+        "charliie-dev"
+      ]
+    },
+    {
+      "description": "Group Terraform updates",
+      "matchManagers": [
+        "terraform",
+        "terragrunt",
+        "terraform-version"
+      ],
+      "groupName": "terraform dependencies",
+      "commitMessagePrefix": "chore(tf.deps):",
+      "labels": [
+        "dependencies",
+        "terraform"
+      ],
+      "automerge": false,
+      "assignees": [
+        "charliie-dev"
+      ]
+    },
+    {
+      "description": "Automerge patch updates",
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "description": "Collapse the Go toolchain's separate per-manager update PRs into one. go.mod's `toolchain` directive (gomod, depType toolchain), go.work's `toolchain` line (custom.regex), mise.toml (mise), the dhi.io/golang or golang builder image (dockerfile), setup-go's go-version (github-actions) and marked workflow go_version inputs (custom.regex) all track the same Go version but live in different manager groups, so they would otherwise open and merge as independent PRs (a mise bump landing while go.mod and the image lag). matchManagers scopes this to exactly those managers, so an unrelated dep named `go` in another ecosystem (e.g. an npm package) is not swept in — and its update policy is left untouched. dependencyDashboardApproval is off so the combined bump opens directly (overriding the gomod dashboard-only rule above for these deps); automerge is off so a human reviews the single PR. Note: groupName batches whatever updates are available in a given run — it does not wait for every member nor force identical versions across datasources, so this narrows the drift window rather than guaranteeing lockstep; the ci:toolchain-pins atom is the gate. go.mod's `go` directive is the module's minimum language version: it must stay below `toolchain` (the go command drops a toolchain line equal to it) and may lag it after a toolchain bump, so the preset leaves it to Renovate's default of not bumping it and ci:toolchain-pins does not compare it. Placed after the per-manager groups above to override them. mise reports a `\"core:<tool>\"` key as depName core:<tool>, hence that alias.",
+      "matchManagers": [
+        "gomod",
+        "mise",
+        "dockerfile",
+        "github-actions",
+        "custom.regex"
+      ],
+      "matchDepNames": [
+        "go",
+        "core:go",
+        "golang",
+        "dhi.io/golang"
+      ],
+      "groupName": "go toolchain",
+      "commitMessagePrefix": "chore(go.toolchain):",
+      "labels": [
+        "dependencies",
+        "go"
+      ],
+      "automerge": false,
+      "dependencyDashboardApproval": false,
+      "assignees": [
+        "charliie-dev"
+      ]
+    },
+    {
+      "description": "Python toolchain lockstep, same shape as 'go toolchain': mise.toml `python`, .python-version (pyenv), the dhi.io/python or python builder image and setup-python open as ONE PR. Repo-level rules come after this preset and keep winning for their deps. mise reports a `\"core:<tool>\"` key as depName core:<tool>, hence that alias.",
+      "matchManagers": [
+        "mise",
+        "pyenv",
+        "dockerfile",
+        "github-actions",
+        "custom.regex"
+      ],
+      "matchDepNames": [
+        "python",
+        "core:python",
+        "dhi.io/python"
+      ],
+      "groupName": "python toolchain",
+      "commitMessagePrefix": "chore(python.toolchain):",
+      "labels": [
+        "dependencies",
+        "python"
+      ],
+      "automerge": false,
+      "dependencyDashboardApproval": false,
+      "assignees": [
+        "charliie-dev"
+      ]
+    },
+    {
+      "description": "Node toolchain lockstep: mise.toml `node`, .nvmrc, the dhi.io/node or node image and setup-node's node-version open as ONE PR. mise reports a `\"core:<tool>\"` key as depName core:<tool>, hence that alias.",
+      "matchManagers": [
+        "mise",
+        "nvm",
+        "dockerfile",
+        "github-actions",
+        "custom.regex"
+      ],
+      "matchDepNames": [
+        "node",
+        "core:node",
+        "dhi.io/node"
+      ],
+      "groupName": "node toolchain",
+      "commitMessagePrefix": "chore(node.toolchain):",
+      "labels": [
+        "dependencies",
+        "node"
+      ],
+      "automerge": false,
+      "dependencyDashboardApproval": false,
+      "assignees": [
+        "charliie-dev"
+      ]
+    },
+    {
+      "description": "No release-age wait for the language toolchain images and for every dhi.io image: a new tag or digest joins the PR on the scan that finds it. Renovate dates a Docker Hub image by its tag's last push, and official images such as golang re-push a tag whenever their base refreshes, so the 7-day wait restarts and the builder image falls out of its toolchain group (go.mod moves, the Dockerfile does not). Registries other than Docker Hub, dhi.io included, report no release date at all, and the default minimumReleaseAgeBehaviour then holds their updates in Pending Status Checks indefinitely. The toolchain version's own age is still gated where it carries a real release date (gomod, mise, setup-*), and ci:toolchain-pins checks that the pins agree.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "golang",
+        "python",
+        "node",
+        "dhi.io/**"
+      ],
+      "minimumReleaseAge": null
+    }
+  ]
+}

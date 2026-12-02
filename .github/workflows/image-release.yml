@@ -1,0 +1,908 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: Image Building and Publishing
+
+on:
+  workflow_call:
+    inputs:
+      image_name:
+        required: true
+        type: string
+        description: "Image name under ghcr.io/charliie-dev (e.g., my-service)"
+      platforms:
+        required: false
+        type: string
+        default: "linux/amd64,linux/arm64"
+        description: >
+          Target platforms for multi-arch build. NOTE: in compiled mode it is
+          ignored when snapshot=true — snapshot builds are forced to linux/amd64
+          only to skip emulated arm64. In prebuilt=true mode it is always
+          honored (the RUN-free runtime needs no QEMU, so multi-arch is free even
+          on snapshot). See the "Resolve build platforms" step.
+      runs_on:
+        required: false
+        type: string
+        default: '"ubuntu-latest"'
+        description: 'Runner as JSON (e.g., ''"ubuntu-latest"'' or ''"ubuntu-24.04"'')'
+      context:
+        required: false
+        type: string
+        default: "."
+        description: "Docker build context path"
+      target:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Docker build target stage (e.g. 'runtime'). Empty (default) builds
+          the last stage in the Dockerfile, preserving existing behaviour for
+          callers whose final stage is already the intended image (a
+          Dockerfile with no 'runtime' stage). Service repos with a trailing
+          'debug' stage should opt in with target: runtime to avoid shipping
+          the debug image.
+      build_args:
+        required: false
+        type: string
+        default: ""
+        description: "Docker build-args (multiline key=value)"
+      env_file:
+        required: false
+        type: string
+        default: ""
+        description: "Path to env file to load into GITHUB_ENV before build (e.g., Dockerfile.env)"
+      sbom:
+        required: false
+        type: boolean
+        default: true
+        description: "Enable BuildKit SBOM generation"
+      provenance:
+        required: false
+        type: boolean
+        default: true
+        description: "Enable BuildKit SLSA provenance attestation"
+      attest:
+        required: false
+        type: boolean
+        default: true
+        description: "Enable GitHub artifact attestation (Sigstore)"
+      cosign:
+        required: false
+        type: boolean
+        default: true
+        description: "Sign container images with cosign (keyless)"
+      snapshot:
+        required: false
+        type: boolean
+        default: false
+        description: "Snapshot mode: tag images by source-branch name (no semver, no latest); pin a specific build by digest."
+      compression:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Pushed-image layer compression: "" (auto) | gzip | zstd | estargz |
+          uncompressed. Auto (default, empty) resolves to zstd for snapshot
+          builds and gzip for release builds — see the "Resolve compression"
+          step. Rationale: snapshot images are pulled by reviewers (docker
+          23+/podman, from GHCR), where zstd's faster multi-threaded
+          compression shrinks push/export wall-clock; release images are pulled
+          by arbitrary clients and registry tooling whose zstd support is
+          uneven, so they stay gzip for maximum compatibility. Pass an
+          explicit value to override the auto policy. Plain zstd only (never
+          zstd:chunked).
+      ref:
+        required: false
+        type: string
+        default: ""
+        description: "Git ref to checkout (defaults to event ref)"
+      go_vendor:
+        required: false
+        type: boolean
+        default: false
+        description: "Run go mod vendor before Docker build to include vendor/ in build context"
+      go_version:
+        required: false
+        type: string
+        default: "stable"
+        description: "Go version for vendor step (only used when go_vendor is true)"
+      prebuilt:
+        required: false
+        type: boolean
+        default: false
+        description: >
+          Prebuilt mode: instead of compiling in-image, download the raw linux
+          binaries the go-release job uploaded (artifacts prebuilt-linux-amd64 /
+          prebuilt-linux-arm64) and feed them to the build as a `binctx` build context
+          with BIN_STAGE=prebuilt. The caller's image-build job MUST set
+          needs:[go-release] so the artifacts exist, and the Dockerfile MUST have
+          the dual-mode prebuilt stage. binctx is keyed by
+          ${TARGETARCH}${TARGETVARIANT} (amd64, arm64, armv7, ...), so the
+          Dockerfile COPYs `--from=binctx ${TARGETARCH}${TARGETVARIANT}/<bin>`
+          (declare both ARGs in the stage). For amd64/arm64 the variant is empty,
+          so a plain `${TARGETARCH}/<bin>` still resolves; only same-arch variant
+          builds (e.g. arm/v6 + arm/v7) need the variant in the path. Eliminates
+          the in-image compile, so the RUN-free runtime stage builds every arch
+          with no QEMU (snapshot can then stay multi-arch). go_vendor is
+          unnecessary in this mode.
+      submodules:
+        required: false
+        type: string
+        default: "false"
+        description: >
+          Submodule checkout mode for the build context: "false", "true", or
+          "recursive". Use "recursive" when the Dockerfile copies a git submodule
+          into the image. Submodules are fetched with github.token, so they
+          must be public or in the calling repository. Typed as string (not
+          boolean) so callers can request recursive checkout.
+      external_repo:
+        required: false
+        type: string
+        default: ""
+        description: "Optional external repo to checkout as the build context (an upstream '<owner>/<repo>'). When set, `context` must equal `external_path` or be a subpath of it."
+      external_ref:
+        required: false
+        type: string
+        default: ""
+        description: "Ref (branch/tag/sha) to checkout from external_repo. Required when external_repo is set (empty would default to upstream's default branch and make builds non-reproducible). Ignored when external_repo is empty."
+      external_path:
+        required: false
+        type: string
+        default: "external-src"
+        description: "Local path under the workspace where external_repo is checked out. Ignored when external_repo is empty."
+      dockerfile_path:
+        required: false
+        type: string
+        default: ""
+        description: "Path (relative to the caller repository workspace) of the Dockerfile to copy into external_path/Dockerfile, overriding any Dockerfile the external repo ships with. Must be a regular file (symlinks are rejected). Required when external_repo is set; otherwise ignored."
+      external_repo_allowlist:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Newline-separated allowlist of permitted external_repo values, each an
+          exact 'owner/repo' or an 'owner/*' glob. When non-empty, external_repo
+          must match an entry or the build fails. SECURITY: callers MUST pass only
+          static, maintainer-pinned literals to external_repo / external_ref and
+          MUST NOT wire in PR-event data (e.g. github.event.pull_request.head.*).
+          This allowlist is a defense-in-depth backstop for that caller contract,
+          not a replacement for it. Ignored when external_repo is empty.
+      dhi_login:
+        required: false
+        type: boolean
+        default: false
+        description: >
+          Log in to the dhi.io registry (Docker Hardened Images) before building
+          with the dhi_username / dhi_token secrets — dhi.io authenticates
+          against Docker Hub accounts (its token service is registry.docker.io).
+          Enable when the Dockerfile's FROM pulls a dhi.io/* base image; images
+          are published to GHCR only.
+    outputs:
+      digest:
+        description: "Image digest (sha256:...)"
+        value: ${{ jobs.build-and-push.outputs.digest }}
+    secrets:
+      dhi_username:
+        required: false
+        description: "Docker Hub account name for the dhi.io login. Required only when dhi_login is true."
+      dhi_token:
+        required: false
+        description: "Docker Hub access token (read-only scope suffices) for the dhi.io login. Required only when dhi_login is true."
+
+env:
+  REGISTRY_GHCR: ghcr.io
+  GHCR_NAMESPACE: charliie-dev
+  REGISTRY_DHI: dhi.io
+  IMAGE_NAME: ${{ inputs.image_name }}
+
+jobs:
+  build-and-push:
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    outputs:
+      digest: ${{ steps.build-and-push.outputs.digest }}
+    permissions:
+      contents: read
+      packages: write
+      artifact-metadata: write
+      attestations: write
+      id-token: write
+
+    steps:
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY_GHCR }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # dhi.io (Docker Hardened Images) authenticates against Docker Hub
+      # accounts. Only runs when the caller opts in via dhi_login (Dockerfiles
+      # with a dhi.io/* base); login-action fails when the secrets are absent.
+      - name: Log in to dhi.io
+        if: ${{ inputs.dhi_login }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY_DHI }}
+          username: ${{ secrets.dhi_username }}
+          password: ${{ secrets.dhi_token }}
+
+      - name: Validate submodules input
+        # actions/checkout silently treats any submodules value other than
+        # true/recursive (case-insensitive) as false rather than erroring, so a
+        # caller typo (e.g. "recursiv") would skip submodule fetch and only fail
+        # later at the Dockerfile COPY. Fail fast with an explicit message here.
+        # runs_on is caller-supplied JSON, so pin bash rather than rely on the
+        # runner default. submodules is passed via env, never interpolated into
+        # the script body.
+        shell: bash
+        env:
+          SUBMODULES: ${{ inputs.submodules }}
+        run: |
+          case "$(printf '%s' "$SUBMODULES" | tr '[:upper:]' '[:lower:]')" in
+            false | true | recursive) ;;
+            *)
+              # Sanitize before emitting: strip CR/LF (which would truncate or
+              # inject the ::error:: annotation) and percent-encode % per the
+              # runner's workflow-command encoding, so the annotation stays
+              # well-formed for any value.
+              safe=$(printf '%s' "$SUBMODULES" | tr -d '\r\n' | sed 's/%/%25/g')
+              echo "::error::invalid submodules input '${safe}'; expected one of: false, true, recursive"
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          submodules: ${{ inputs.submodules }}
+          # checkout's default github.token fetches the repository (and public
+          # submodules) only during this step; no authenticated git is run
+          # against this checkout afterwards, and in non-external mode the
+          # workspace root is the docker build context. Opt out of credential
+          # persistence (least privilege) so no token material lingers in or
+          # near the build context.
+          persist-credentials: false
+
+      - name: Compute version metadata
+        id: version
+        # This is the only unconditional run: step in the job; runs_on is a
+        # caller-supplied JSON input, so pin bash explicitly rather than rely on
+        # the runner default (pwsh on Windows) — this script uses bash-only
+        # syntax ([[ ]], indirect expansion ${!var}).
+        shell: bash
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          # Mirror .mise/tasks/lib/go-version + go-release.yml so images inject
+          # the SAME version symbols as the CLI/release binaries: snapshot ->
+          # v0.0.0-snapshot+<shortsha>, release -> v<tag-without-v>. Exposed as
+          # build-args (VERSION/COMMIT/BUILD_DATE) the Dockerfile feeds into
+          # -ldflags -X <module>/internal/version.{Version,Commit,BuildDate}.
+          # git rev-parse/log only need HEAD, so a shallow checkout is fine.
+          if [[ "$SNAPSHOT" == "true" ]]; then
+            VERSION="v0.0.0-snapshot+$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+          else
+            TAG="${RELEASE_TAG:-$GITHUB_REF_NAME}"
+            VERSION="v${TAG#v}"
+          fi
+          COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+          BUILD_DATE="$(git log -1 --format=%cI 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+          # Reject whitespace and quote characters before feeding these into
+          # -ldflags downstream — Go's -ldflags parser splits on whitespace, so a
+          # value with a space would be parsed as an extra linker flag. A
+          # well-formed git ref name can't contain whitespace (git-check-ref-format
+          # forbids spaces and control chars), so that branch is defence-in-depth;
+          # a quote, however, is a permitted ref character, so VERSION (derived
+          # from a git tag / ref name) can legitimately carry one. Mirrors the same
+          # guard in .mise/tasks/lib/go-version so the image and CLI build paths
+          # reject identical inputs. Don't echo the offending value: it lands in
+          # CI logs.
+          for _v in VERSION COMMIT BUILD_DATE; do
+            if [[ "${!_v}" =~ [[:space:]\"\'] ]]; then
+              echo "::error::$_v contains invalid characters (whitespace or quotes)"
+              exit 1
+            fi
+          done
+          {
+            echo "version=${VERSION}"
+            echo "commit=${COMMIT}"
+            echo "build_date=${BUILD_DATE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Warn on orphan external_repo inputs
+        if: inputs.external_repo == '' && (inputs.dockerfile_path != '' || inputs.external_ref != '')
+        env:
+          DOCKERFILE_PATH: ${{ inputs.dockerfile_path }}
+          EXTERNAL_REF: ${{ inputs.external_ref }}
+        run: |
+          # Escape a value before interpolating it into a ::error::/::warning::
+          # workflow command, matching the GitHub Actions toolkit escapeData
+          # (% -> %25, CR -> %0D, LF -> %0A; % first to avoid double-escaping).
+          # Without this, a caller value containing newlines/CR/% could inject
+          # additional workflow commands or truncate the message.
+          esc() {
+            local s=$1
+            s=${s//'%'/'%25'}
+            s=${s//$'\r'/'%0D'}
+            s=${s//$'\n'/'%0A'}
+            printf '%s' "$s"
+          }
+          # dockerfile_path / external_ref only take effect alongside
+          # external_repo; surface a warning so callers don't assume they were
+          # silently honored.
+          if [[ -n "$DOCKERFILE_PATH" ]]; then
+            echo "::warning::dockerfile_path ('$(esc "$DOCKERFILE_PATH")') was set without external_repo and will be ignored"
+          fi
+          if [[ -n "$EXTERNAL_REF" ]]; then
+            echo "::warning::external_ref ('$(esc "$EXTERNAL_REF")') was set without external_repo and will be ignored"
+          fi
+
+      - name: Validate external_repo inputs
+        if: inputs.external_repo != ''
+        env:
+          DOCKERFILE_PATH: ${{ inputs.dockerfile_path }}
+          EXTERNAL_PATH: ${{ inputs.external_path }}
+          EXTERNAL_REF: ${{ inputs.external_ref }}
+          EXTERNAL_REPO: ${{ inputs.external_repo }}
+          EXTERNAL_REPO_ALLOWLIST: ${{ inputs.external_repo_allowlist }}
+          CONTEXT: ${{ inputs.context }}
+          GO_VENDOR: ${{ inputs.go_vendor }}
+        run: |
+          fail=0
+          # Escape a value before interpolating it into a ::error::/::warning::
+          # workflow command, matching the GitHub Actions toolkit escapeData
+          # (% -> %25, CR -> %0D, LF -> %0A; % first to avoid double-escaping).
+          # All caller-supplied values below are echoed through esc() so a
+          # malformed/hostile value (newlines, CR, %) cannot inject additional
+          # workflow commands or truncate the message.
+          esc() {
+            local s=$1
+            s=${s//'%'/'%25'}
+            s=${s//$'\r'/'%0D'}
+            s=${s//$'\n'/'%0A'}
+            printf '%s' "$s"
+          }
+          # Strip a single optional leading "./" for path comparison so
+          # equivalent forms ("./external-src" and "external-src") validate
+          # the same way. Error messages echo the caller's original value to
+          # avoid confusion ("you wrote X but the tool says Y was rejected").
+          NORM_DOCKERFILE_PATH="${DOCKERFILE_PATH#./}"
+          NORM_EXTERNAL_PATH="${EXTERNAL_PATH#./}"
+          NORM_CONTEXT="${CONTEXT#./}"
+
+          # has_dotdot <path> — true only when ".." appears as a full path
+          # component (i.e., "..", "../x", "x/..", or "x/../y"). Avoids
+          # rejecting legitimate names like "my..dir" that merely contain "..".
+          has_dotdot() {
+            case "$1" in
+              ..|../*|*/..|*/../*) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          # external_ref must be non-empty: an empty ref makes builds
+          # non-reproducible by silently falling back to the default branch.
+          if [[ -z "$EXTERNAL_REF" ]]; then
+            echo "::error::external_ref is required when external_repo is set (empty ref would default to upstream's default branch, breaking reproducibility)"
+            fail=1
+          fi
+
+          # external_repo must be a bare "owner/repo" slug: no whitespace, no
+          # shell metacharacters, no URL, no extra path segments. Structural
+          # guard against malformed/injected values; the allowlist below is the
+          # actual trust boundary.
+          if [[ ! "$EXTERNAL_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::external_repo must be a bare 'owner/repo' slug, got '$(esc "$EXTERNAL_REPO")'"
+            fail=1
+          fi
+
+          # external_ref must look like a git ref/sha: only [A-Za-z0-9._/-].
+          # (Non-emptiness is enforced above; skip the charset check when empty
+          # so the more specific "required" error is the one that surfaces.)
+          if [[ -n "$EXTERNAL_REF" && ! "$EXTERNAL_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::external_ref must contain only [A-Za-z0-9._/-], got '$(esc "$EXTERNAL_REF")'"
+            fail=1
+          fi
+
+          # Defense-in-depth: when an allowlist is provided, external_repo must
+          # match one of its entries (exact 'owner/repo' or 'owner/*' glob). A
+          # trusted caller declares this allowlist as a literal, so PR-event data
+          # cannot satisfy it even if a privileged caller wired it into
+          # external_repo. When the allowlist is empty, external_repo is
+          # unconstrained and we only warn (back-compat for existing callers).
+          if [[ -n "$EXTERNAL_REPO_ALLOWLIST" ]]; then
+            allow_match=0
+            while IFS= read -r entry || [[ -n "$entry" ]]; do
+              entry="${entry%$'\r'}"
+              # trim surrounding whitespace
+              entry="${entry#"${entry%%[![:space:]]*}"}"
+              entry="${entry%"${entry##*[![:space:]]}"}"
+              [[ -z "$entry" || "$entry" == \#* ]] && continue
+              # Constrain each entry to the two documented forms before using it
+              # as a glob: an exact 'owner/repo' or an 'owner/*' wildcard. This
+              # keeps behaviour aligned with the input docs and rejects broader
+              # or malformed globs (e.g. '*/*', 'owner/re?o', 'owner/[ab]',
+              # entries with spaces or shell metacharacters) that would silently
+              # match more than intended.
+              if [[ ! "$entry" =~ ^[A-Za-z0-9._-]+/([A-Za-z0-9._-]+|\*)$ ]]; then
+                echo "::error::external_repo_allowlist entry '$(esc "$entry")' must be 'owner/repo' or 'owner/*'"
+                fail=1
+                continue
+              fi
+              # shellcheck disable=SC2254 # intentional glob match against validated allowlist entry
+              case "$EXTERNAL_REPO" in
+                $entry) allow_match=1; break ;;
+              esac
+            done <<< "$EXTERNAL_REPO_ALLOWLIST"
+            if [[ "$allow_match" -ne 1 ]]; then
+              echo "::error::external_repo '$(esc "$EXTERNAL_REPO")' is not permitted by external_repo_allowlist"
+              fail=1
+            fi
+          else
+            echo "::warning::external_repo_allowlist is empty; external_repo ('$(esc "$EXTERNAL_REPO")') is unconstrained. Provide an allowlist and ensure callers never pass PR-event data to external_repo/external_ref."
+          fi
+
+          if [[ -z "$NORM_DOCKERFILE_PATH" ]]; then
+            echo "::error::dockerfile_path is required when external_repo is set"
+            fail=1
+          elif [[ "$NORM_DOCKERFILE_PATH" == /* ]]; then
+            echo "::error::dockerfile_path must be relative to the caller repository workspace, got '$(esc "$DOCKERFILE_PATH")'"
+            fail=1
+          elif has_dotdot "$NORM_DOCKERFILE_PATH"; then
+            echo "::error::dockerfile_path must not contain a '..' path component, got '$(esc "$DOCKERFILE_PATH")'"
+            fail=1
+          elif [[ "$NORM_DOCKERFILE_PATH" == *[*?\[]* ]]; then
+            echo "::error::dockerfile_path must not contain glob metacharacters (*, ?, [), got '$(esc "$DOCKERFILE_PATH")'"
+            fail=1
+          elif [[ -L "$NORM_DOCKERFILE_PATH" ]]; then
+            echo "::error::dockerfile_path '$(esc "$DOCKERFILE_PATH")' must be a regular file, not a symlink"
+            fail=1
+          elif [[ ! -f "$NORM_DOCKERFILE_PATH" ]]; then
+            echo "::error::dockerfile_path '$(esc "$DOCKERFILE_PATH")' not found in the caller repository workspace"
+            fail=1
+          fi
+
+          if [[ -z "$NORM_EXTERNAL_PATH" || "$NORM_EXTERNAL_PATH" == "." ]]; then
+            echo "::error::external_path must resolve to a directory under the workspace (not '.' / './' / empty), got '$(esc "$EXTERNAL_PATH")'"
+            fail=1
+          elif [[ "$NORM_EXTERNAL_PATH" == /* ]]; then
+            echo "::error::external_path must be relative, got '$(esc "$EXTERNAL_PATH")'"
+            fail=1
+          elif has_dotdot "$NORM_EXTERNAL_PATH"; then
+            echo "::error::external_path must not contain a '..' path component, got '$(esc "$EXTERNAL_PATH")'"
+            fail=1
+          elif [[ "$NORM_EXTERNAL_PATH" == */ ]]; then
+            echo "::error::external_path must not end with '/', got '$(esc "$EXTERNAL_PATH")'"
+            fail=1
+          elif [[ "$NORM_EXTERNAL_PATH" == *[*?\[]* ]]; then
+            echo "::error::external_path must not contain glob metacharacters (*, ?, [), got '$(esc "$EXTERNAL_PATH")'"
+            fail=1
+          else
+            case "$NORM_CONTEXT" in
+              "$NORM_EXTERNAL_PATH"|"$NORM_EXTERNAL_PATH"/*) ;;
+              *)
+                echo "::error::context must be '$(esc "$EXTERNAL_PATH")' or a subpath when external_repo is set, got '$(esc "$CONTEXT")'"
+                fail=1
+                ;;
+            esac
+          fi
+
+          # context '..' and glob checks run independently of the external_path
+          # branches above so the more specific error still fires when
+          # external_path itself fails validation.
+          if has_dotdot "$NORM_CONTEXT"; then
+            echo "::error::context must not contain a '..' path component, got '$(esc "$CONTEXT")'"
+            fail=1
+          fi
+          if [[ "$NORM_CONTEXT" == *[*?\[]* ]]; then
+            echo "::error::context must not contain glob metacharacters (*, ?, [), got '$(esc "$CONTEXT")'"
+            fail=1
+          fi
+
+          # Reject dockerfile_path that lives under external_path. The external
+          # checkout step clones into external_path with clean=true, removing
+          # the caller's Dockerfile before the overlay cp reads it. In the
+          # degenerate case where the external repo ships a file at the same
+          # relative path, cp would silently use the external repo's content
+          # as the overlay source - defeating the whole point of the overlay.
+          # Only runs when both paths passed their own non-emptiness checks.
+          if [[ -n "$NORM_DOCKERFILE_PATH" && -n "$NORM_EXTERNAL_PATH" && "$NORM_EXTERNAL_PATH" != "." ]]; then
+            case "$NORM_DOCKERFILE_PATH" in
+              "$NORM_EXTERNAL_PATH"|"$NORM_EXTERNAL_PATH"/*)
+                echo "::error::dockerfile_path ('$(esc "$DOCKERFILE_PATH")') must not be inside external_path ('$(esc "$EXTERNAL_PATH")'); the external checkout would overwrite it before the overlay copy"
+                fail=1
+                ;;
+            esac
+          fi
+
+          if [[ "$GO_VENDOR" == "true" ]]; then
+            echo "::error::go_vendor is not supported with external_repo; the vendor step would run in the caller repo, leaving the external build context without vendor/"
+            fail=1
+          fi
+          [[ "$fail" -eq 0 ]] || exit 1
+
+      # SECURITY (CodeQL actions/untrusted-checkout): this step checks out an
+      # external repo whose code is then executed by `docker build`, inside a
+      # job that holds registry secrets and write scopes. That is safe ONLY
+      # because external_repo/external_ref are maintainer-pinned inputs,
+      # validated above (bare 'owner/repo' slug, sane ref charset, optional
+      # allowlist), and callers are contractually required never to wire
+      # PR-event data into them. Do NOT call this reusable workflow from a
+      # pull_request_target / workflow_run caller that forwards
+      # github.event.pull_request.head.* into external_repo or external_ref.
+      - name: Checkout external repo
+        if: inputs.external_repo != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.external_repo }}
+          ref: ${{ inputs.external_ref }}
+          path: ${{ inputs.external_path }}
+          # This checkout IS the docker build context. github.token is still used
+          # for the initial fetch, but must not be persisted afterwards: never
+          # run authenticated git here, and keep credential material out of the
+          # build context. (checkout v6 stores creds under RUNNER_TEMP rather
+          # than .git/config, but opting out is the explicit least-privilege
+          # guarantee and is robust against version/behaviour changes.)
+          persist-credentials: false
+
+      - name: Overlay Dockerfile onto external source
+        if: inputs.external_repo != ''
+        env:
+          SRC: ${{ inputs.dockerfile_path }}
+          DEST: ${{ inputs.external_path }}/Dockerfile
+        run: |
+          # Remove any existing DEST first so cp cannot follow a symlink the
+          # external repo may ship at that path. Tolerate rm's exit code with
+          # `|| true` so the `[[ -e ]]` check below can fire with a clear
+          # error message when DEST is a directory (rm -f fails on dirs, and
+          # without the `|| true` the step would abort on the bare rm error
+          # under `set -e`, never reaching this branch).
+          rm -f -- "$DEST" || true
+          if [[ -e "$DEST" || -L "$DEST" ]]; then
+            echo "::error::cannot overlay Dockerfile onto '$DEST': path still exists after rm (likely a directory)"
+            exit 1
+          fi
+          cp -- "$SRC" "$DEST"
+
+      - name: Prepare non-secret build args from env file
+        id: env-args
+        if: inputs.env_file != ''
+        env:
+          ENV_FILE: ${{ inputs.env_file }}
+        run: |
+          # IMPORTANT: The env file is used to populate both GITHUB_ENV and the
+          # "build_args" output, which is intended to be passed to Docker build-args.
+          # Docker build args are NOT secret-safe (they may appear in image metadata,
+          # layers, or logs), so the env file MUST NOT contain secrets or credentials.
+          #
+          # Only export valid KEY=VALUE lines (shell-safe keys, skip invalid lines)
+          DELIM="ENV_ARGS_EOF_${RANDOM}${RANDOM}"
+          echo "build_args<<${DELIM}" >> "$GITHUB_OUTPUT"
+          while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line%$'\r'}"
+            [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
+            if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*) ]]; then
+              echo "${BASH_REMATCH[1]}=${BASH_REMATCH[2]}" >> "$GITHUB_ENV"
+              echo "${BASH_REMATCH[1]}=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+            fi
+          done < "$ENV_FILE"
+          echo "${DELIM}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go for vendoring
+        if: inputs.go_vendor
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ inputs.go_version }}
+          cache: false
+
+      - name: Vendor Go modules
+        if: inputs.go_vendor
+        run: go mod vendor
+
+      - name: Resolve build platforms
+        id: platforms
+        # runs_on is a caller-supplied JSON input that can resolve to a Windows
+        # runner (default shell pwsh); pin bash since this uses bash-only [[ ]]
+        # syntax. Mirrors the "Compute version metadata" step above.
+        shell: bash
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+          PREBUILT: ${{ inputs.prebuilt }}
+          PLATFORMS_IN: ${{ inputs.platforms }}
+        run: |
+          # Prebuilt mode COPYs host-built binaries into a RUN-free runtime, so
+          # every arch assembles with no foreign-arch RUN and thus no QEMU.
+          # Honor the caller's full platform list even on snapshot (multi-arch is
+          # free), and never set up QEMU below.
+          #
+          # Compiled mode (no prebuilt): snapshot builds emulate arm64 under QEMU
+          # on the amd64 runners, which dominates wall-clock, and under the
+          # deployment model only linux/amd64 is consumed from snapshots. So
+          # force amd64-only on snapshot and ignore inputs.platforms; release
+          # builds honor inputs.platforms unchanged.
+          if [[ "$PREBUILT" == "true" ]]; then
+            PLATFORMS="$PLATFORMS_IN"
+          elif [[ "$SNAPSHOT" == "true" ]]; then
+            PLATFORMS="linux/amd64"
+          else
+            PLATFORMS="$PLATFORMS_IN"
+          fi
+          # PLATFORMS is interpolated into $GITHUB_OUTPUT below and consumed by
+          # build-push. inputs.platforms is a caller-supplied string; reject any
+          # character outside the platform-list charset (os/arch[/variant],
+          # comma-separated) so a stray newline/CR can't break the output-file
+          # format or inject an extra output key. Mirrors the whitespace/quote
+          # guard in "Compute version metadata"; don't echo the offending value
+          # (it would land in CI logs and could itself carry workflow commands).
+          if [[ "$PLATFORMS" =~ [^A-Za-z0-9/,._-] ]]; then
+            echo "::error::resolved platforms contains characters outside [A-Za-z0-9/,._-]"
+            exit 1
+          fi
+          echo "list=${PLATFORMS}" >> "$GITHUB_OUTPUT"
+          # QEMU (binfmt) is only needed to emulate a NON-native architecture.
+          # When the resolved platform list is exactly the runner's native arch
+          # there is nothing to emulate, so skip the otherwise-unconditional QEMU
+          # setup to save its fixed cost on amd64-only snapshot builds. Decide
+          # from the actual runner arch (uname), not just the platform string, so
+          # a non-x86_64 runner building linux/amd64 still gets QEMU. Any
+          # cross-arch / multi-arch target also keeps it.
+          if [[ "$PREBUILT" == "true" ]]; then
+            # RUN-free runtime: no foreign-arch execution, so no emulation even
+            # for multi-arch.
+            echo "needs_qemu=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$PLATFORMS" == "linux/amd64" && "$(uname -m)" == "x86_64" ]]; then
+            echo "needs_qemu=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needs_qemu=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resolve compression
+        id: compression
+        shell: bash
+        env:
+          COMPRESSION_IN: ${{ inputs.compression }}
+          SNAPSHOT: ${{ inputs.snapshot }}
+        run: |
+          set -euo pipefail
+          # Auto policy (empty input): zstd for snapshot (reviewer pulls from
+          # GHCR, faster push), gzip for release (arbitrary production clients).
+          # An explicit input value overrides the policy.
+          if [[ -n "$COMPRESSION_IN" ]]; then
+            COMPRESSION="$COMPRESSION_IN"
+          elif [[ "$SNAPSHOT" == "true" ]]; then
+            COMPRESSION="zstd"
+          else
+            COMPRESSION="gzip"
+          fi
+          # Emit the build-push-action push/outputs pair for the resolved value:
+          #   gzip         -> plain `push: true`, empty outputs (prior behavior).
+          #   uncompressed -> explicit exporter, NO compression-level (the level
+          #                   is meaningless for uncompressed and a future stricter
+          #                   buildx could reject it).
+          #   zstd|estargz -> explicit exporter WITH compression-level (oci-
+          #                   mediatypes is required for zstd to actually apply).
+          EXPORTER_BASE="type=image,push=true,oci-mediatypes=true,compression=${COMPRESSION}"
+          case "$COMPRESSION" in
+            gzip)
+              echo "push=true" >> "$GITHUB_OUTPUT"
+              echo "exporter=" >> "$GITHUB_OUTPUT" ;;
+            uncompressed)
+              echo "push=false" >> "$GITHUB_OUTPUT"
+              echo "exporter=${EXPORTER_BASE}" >> "$GITHUB_OUTPUT" ;;
+            zstd|estargz)
+              echo "push=false" >> "$GITHUB_OUTPUT"
+              echo "exporter=${EXPORTER_BASE},compression-level=3" >> "$GITHUB_OUTPUT" ;;
+            *)
+              # Do NOT interpolate the raw (caller-controlled) value into the
+              # ::error:: workflow command — a CR/LF or % could inject/truncate
+              # the annotation. The accepted set is fixed and listed here.
+              echo "::error::invalid compression input (expected one of: gzip, zstd, estargz, uncompressed)"; exit 1 ;;
+          esac
+          echo "Resolved layer compression: ${COMPRESSION}"
+
+      - name: Set up QEMU
+        # Skip emulation setup for native amd64-only builds (see the resolve
+        # step); required for every cross-arch / multi-arch build.
+        if: steps.platforms.outputs.needs_qemu == 'true'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Download prebuilt binaries
+        if: inputs.prebuilt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prebuilt-linux-*
+          path: ${{ runner.temp }}/binroot
+
+      - name: Assemble binctx build context
+        if: inputs.prebuilt
+        shell: bash
+        env:
+          BINROOT: ${{ runner.temp }}/binroot
+          BINCTX: ${{ runner.temp }}/binctx
+          PLATFORMS: ${{ steps.platforms.outputs.list }}
+        run: |
+          # go-release uploads raw linux binaries as prebuilt-linux-<arch>
+          # artifacts; download-artifact placed each under
+          # <binroot>/prebuilt-linux-<arch>/. Re-key them by Docker TARGETARCH
+          # so the Dockerfile's prebuilt stage (COPY --from=binctx
+          # ${TARGETARCH}/<bin>) resolves. Only require the linux arches actually
+          # being built (the resolved platform list), so a single-arch caller
+          # doesn't fail for a missing other-arch artifact.
+          set -euo pipefail
+          IFS=',' read -ra PLATS <<< "$PLATFORMS"
+          for p in "${PLATS[@]}"; do
+            [[ "$p" == linux/* ]] || continue
+            full="${p#linux/}"                       # e.g. amd64 | arm64 | arm/v7
+            # Key the build-context dir by Docker's ${TARGETARCH}${TARGETVARIANT}
+            # (arm/v7 -> armv7, arm64 -> arm64, amd64 -> amd64) so two variants of
+            # the same arch don't collide and the Dockerfile can resolve any of
+            # them. (For amd64/arm64 this equals ${TARGETARCH}, so a Dockerfile
+            # that COPYs ${TARGETARCH}/<bin> still works; variant builds need it to
+            # COPY ${TARGETARCH}${TARGETVARIANT}/<bin>.)
+            key="${full//\//}"                       # armv7 | arm64 | amd64
+            srcname="prebuilt-linux-${full//\//-}"   # artifact: prebuilt-linux-arm-v7 | -arm64 | -amd64
+            src="${BINROOT}/${srcname}"
+            dest="${BINCTX}/${key}"
+            mkdir -p "$dest"
+            if [[ ! -d "$src" ]] || [[ -z "$(ls -A "$src" 2>/dev/null)" ]]; then
+              echo "::error::prebuilt: missing binaries for ${p} (expected go-release artifact ${srcname}; ensure image-build needs:[go-release] and go-release builds ${p})"
+              exit 1
+            fi
+            cp -a "${src}/." "${dest}/"
+            chmod +x "${dest}"/*
+          done
+
+      - name: Compute snapshot branch tag
+        id: snaptag
+        if: inputs.snapshot
+        shell: bash
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          # Snapshot images are dev builds; tag them by the source branch so
+          # they're human-readable and a branch's tag updates in place (instead
+          # of a bare commit SHA per push). On pull_request the source branch is
+          # github.head_ref; on workflow_dispatch fall back to github.ref_name.
+          raw="${HEAD_REF:-$REF_NAME}"
+          # Docker tags allow [A-Za-z0-9_.-] and the FIRST char must be
+          # [A-Za-z0-9_]. Map other chars to '-' (so "feature/x" -> "feature-x"),
+          # strip any leading '.'/'-', cap at 128, and fall back to "snapshot" if
+          # nothing valid remains.
+          san="$(printf '%s' "$raw" | tr -c 'A-Za-z0-9_.-' '-' | sed 's/^[.-]*//')"
+          san="${san:0:128}"
+          [ -z "$san" ] && san="snapshot"
+          echo "tag=${san}" >> "$GITHUB_OUTPUT"
+
+      - name: Extract metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: |
+            ${{ env.REGISTRY_GHCR }}/${{ env.GHCR_NAMESPACE }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=${{ steps.snaptag.outputs.tag }},enable=${{ inputs.snapshot }}
+            type=semver,pattern=v{{version}},enable=${{ !inputs.snapshot }}
+            type=semver,pattern=v{{major}}.{{minor}},enable=${{ !inputs.snapshot }}
+            type=semver,pattern=v{{major}},enable=${{ !inputs.snapshot }}
+            type=ref,event=branch,enable=${{ !inputs.snapshot }}
+            type=ref,event=pr,enable=${{ !inputs.snapshot }}
+          flavor: |
+            latest=${{ !inputs.snapshot && 'auto' || 'false' }}
+
+      - name: Build and push
+        id: build-and-push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          # In external_repo mode the overlaid Dockerfile lives at
+          # external_path/Dockerfile, which may differ from context (e.g., when
+          # caller points context at a monorepo subpath). Pin file explicitly
+          # so build never silently picks up an upstream Dockerfile.
+          #
+          # When external_repo is not set, fall back to ${context}/Dockerfile.
+          # This is the path build-push-action would currently infer on its
+          # own, but setting it explicitly pins behaviour against future action
+          # changes and keeps existing callers identical regardless of how the
+          # action handles an empty `file:` input.
+          file: ${{ inputs.external_repo != '' && format('{0}/Dockerfile', inputs.external_path) || format('{0}/Dockerfile', inputs.context) }}
+          # Empty target lets build-push-action build the Dockerfile's last
+          # stage (current behaviour). Service callers pass target: runtime to
+          # ship the hardened runtime stage instead of the trailing debug stage.
+          target: ${{ inputs.target }}
+          platforms: ${{ steps.platforms.outputs.list }}
+          # In prebuilt mode, expose the host-built binaries (laid out by arch
+          # under <runner.temp>/binctx) as the `binctx` named build context that
+          # the Dockerfile's prebuilt stage COPYs from. Empty otherwise.
+          build-contexts: ${{ inputs.prebuilt && format('binctx={0}/binctx', runner.temp) || '' }}
+          # push/outputs come from the "Resolve compression" step: gzip keeps the
+          # plain push path (empty outputs, byte-identical to prior behavior);
+          # other algorithms push via an explicit image exporter so the layer
+          # compression actually applies (zstd needs oci-mediatypes). No
+          # force-compression, so only newly built layers are re-encoded.
+          push: ${{ steps.compression.outputs.push }}
+          outputs: ${{ steps.compression.outputs.exporter }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            COMMIT=${{ steps.version.outputs.commit }}
+            BUILD_DATE=${{ steps.version.outputs.build_date }}
+            ${{ inputs.prebuilt && 'BIN_STAGE=prebuilt' || '' }}
+            ${{ inputs.build_args }}
+            ${{ steps.env-args.outputs.build_args }}
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
+          # Push the BuildKit cache manifest to a SEPARATE package
+          # (<image>-buildcache), not a :buildcache tag on the image package —
+          # otherwise GitHub shows that non-runnable cache tag as the package's
+          # "Latest" because it's pushed last, hiding the real image tags.
+          cache-from: type=registry,ref=${{ env.REGISTRY_GHCR }}/${{ env.GHCR_NAMESPACE }}/${{ env.IMAGE_NAME }}-buildcache:cache
+          cache-to: type=registry,ref=${{ env.REGISTRY_GHCR }}/${{ env.GHCR_NAMESPACE }}/${{ env.IMAGE_NAME }}-buildcache:cache,mode=max
+          sbom: ${{ inputs.sbom }}
+          provenance: ${{ inputs.provenance && 'mode=max' || 'false' }}
+
+      - name: Export downloadable image tarballs (snapshot)
+        # Snapshot only: publish per-arch `docker load`-able image tarballs as PR
+        # artifacts (shown in the artifacts comment) so a reviewer can pull a
+        # branch's image and run it locally without registry access. Re-pulls the
+        # just-pushed image per arch by digest and `docker save`s it — no rebuild.
+        # Release images are consumed from the registry, so skip there.
+        if: inputs.snapshot
+        shell: bash
+        env:
+          REF: ${{ env.REGISTRY_GHCR }}/${{ env.GHCR_NAMESPACE }}/${{ env.IMAGE_NAME }}@${{ steps.build-and-push.outputs.digest }}
+          NAMED: ${{ env.REGISTRY_GHCR }}/${{ env.GHCR_NAMESPACE }}/${{ env.IMAGE_NAME }}:${{ steps.snaptag.outputs.tag }}
+          PLATFORMS: ${{ steps.platforms.outputs.list }}
+          OUT: ${{ runner.temp }}/images
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          IFS=',' read -ra PLATS <<< "$PLATFORMS"
+          for p in "${PLATS[@]}"; do
+            [[ "$p" == linux/* ]] || continue
+            arch="${p#linux/}"; arch="${arch//\//-}"   # filename-safe (arm/v7 -> arm-v7)
+            # Pull the arch-specific image from the manifest list by digest, then
+            # re-tag to the branch tag so `docker load` restores a usable name.
+            docker pull --quiet --platform "$p" "$REF"
+            docker tag "$REF" "$NAMED"
+            # Save a plain tar (no gzip): upload-artifact always wraps the file in
+            # a .zip, so gzipping first would be redundant double-compression.
+            docker save "$NAMED" > "${OUT}/image-linux-${arch}.tar"
+            docker rmi "$NAMED" >/dev/null 2>&1 || true
+          done
+
+      - name: Upload image tarballs
+        # One artifact holding every built arch's docker-loadable tar
+        # (image-linux-<arch>.tar inside). A single dir upload works for any
+        # platform set — amd64/arm64, other arches, or arm variants — without a
+        # per-arch step. GitHub wraps it in a .zip on download.
+        if: inputs.snapshot
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images
+          path: ${{ runner.temp }}/images/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Generate artifact attestation (GHCR)
+        if: inputs.attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY_GHCR }}/${{ env.GHCR_NAMESPACE }}/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.build-and-push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Install cosign
+        if: inputs.cosign
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+
+      - name: Sign image (GHCR)
+        if: inputs.cosign
+        env:
+          DIGEST: ${{ steps.build-and-push.outputs.digest }}
+        run: cosign sign --yes "${REGISTRY_GHCR}/${GHCR_NAMESPACE}/${IMAGE_NAME}@${DIGEST}"

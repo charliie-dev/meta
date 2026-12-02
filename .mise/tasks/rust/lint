@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Lint every Rust target with clippy, warnings as errors"
+#MISE hide=true
+#MISE raw=true
+
+# clippy comes with the consumer's Rust toolchain; this atom pins no tool.
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/require-tool"
+require_tool cargo
+
+cargo clippy --all-targets --locked -- -D warnings

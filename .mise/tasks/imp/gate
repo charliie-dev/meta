@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+#MISE description="Exit 0 when the current branch's pull request passes the Contract checker against its base and has the approvals its base requires"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"aqua:astral-sh/uv"="0.13.1"}
+
+# The gate an author runs before implementation starts on a pull request.
+#
+# Pre-check: gh resolves the repository and the current branch's pull request
+# (number, base branch, head commit); the working tree must be clean and HEAD
+# must be the pull request head, because the checker reads the working tree.
+# Any of these failing exits 3 (gh's own error, if any, is on stderr).
+#
+# Then it fetches the base branch, runs lib/imp-check.py --base FETCH_HEAD
+# (exit 1 with one error per line on stderr; its coverage report also goes to
+# stderr, so stdout carries only the gate's JSON) and lib/imp-approvals.py gate:
+# exit 0 when the pull request has the approvals required, exit 1 with
+# {"approved", "required"} on stdout when it has fewer, exit 2 when a gh call
+# fails or the base branch has no .imp.toml. The requirement is the larger of
+# the base branch's .imp.toml `approvals` and its pull_request rules, so a pull
+# request cannot lower its own. Any other exit is a failed command.
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/quality-tools"
+
+{ repo=$(gh repo view --json nameWithOwner -q .nameWithOwner) &&
+  read -r pr base < <(gh pr view --json number,baseRefName -q '"\(.number) \(.baseRefName)"') &&
+  pr_head=$(gh pr view "$pr" --json headRefOid -q .headRefOid) &&
+  test -z "$(git status --porcelain)" &&
+  test "$(git rev-parse HEAD)" = "$pr_head"; } || exit 3
+
+git fetch --quiet origin "$base"
+uv run --quiet --no-project --python "$QUALITY_PYTHON" \
+  "$(dirname "$0")/../lib/imp-check.py" --base FETCH_HEAD >&2
+exec uv run --quiet --no-project --python "$QUALITY_PYTHON" \
+  "$(dirname "$0")/../lib/imp-approvals.py" gate "$repo" "$pr" "$base"

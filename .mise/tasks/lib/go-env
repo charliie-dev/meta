@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Sourced helper. Sets defaults for Go test/bench atoms based on repo layout.
+# Vars (override via env if needed):
+#   GO_TEST_TAGS     build tags                   default: test
+#   GO_TEST_PATHS    test target paths            default: ./test/... if test/ exists, else ./...
+#   GO_TEST_MOD      module mode                  default: GO_MOD_FLAG from lib/go-workspace
+#                                                 (readonly in workspace mode, else vendor
+#                                                 if vendor/ exists, else mod)
+#   GO_COVERPKG      coverage instrumentation     default: <module>/internal/... if internal/ exists, else empty
+#   CGO_ENABLED      cgo on/off                   default: 1 (only when unset/empty;
+#                                                 `go:test --race|--full` force-sets it to 1)
+#   GO_TEST_CGO_ENABLED  cgo on/off for the atoms that source this file, overriding
+#                    CGO_ENABLED when set; for a repo that builds with cgo off but has
+#                    test packages linking a cgo-only dependency
+
+: "${GO_TEST_TAGS:=test}"
+: "${CGO_ENABLED:=1}"
+[ -n "${GO_TEST_CGO_ENABLED:-}" ] && CGO_ENABLED=$GO_TEST_CGO_ENABLED
+export CGO_ENABLED
+
+if [ -z "${GO_TEST_PATHS:-}" ]; then
+  if [ -d "test" ]; then
+    GO_TEST_PATHS="./test/..."
+  else
+    GO_TEST_PATHS="./..."
+  fi
+fi
+
+if [ -z "${GO_TEST_MOD:-}" ]; then
+  # shellcheck source=go-workspace
+  source "$(dirname "${BASH_SOURCE[0]}")/go-workspace"
+  GO_TEST_MOD="$GO_MOD_FLAG"
+fi
+
+if [ -z "${GO_COVERPKG:-}" ]; then
+  _module=$(awk '/^module / {print $2; exit}' go.mod 2>/dev/null || echo "")
+  if [ -n "$_module" ] && [ -d "internal" ]; then
+    GO_COVERPKG="${_module}/internal/..."
+  fi
+fi

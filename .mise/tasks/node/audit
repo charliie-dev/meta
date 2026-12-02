@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+#MISE description="Audit JS/TS deps; gate only advisories with a published fix"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={node="26.13.1",nub="0.11.3"}
+set -euo pipefail
+
+# An advisory with no published fixed version is not actionable, so it does not
+# gate; it gates again on its own once upstream publishes a fix. The gate is
+# `nub audit --ignore-unfixable`: nub drops an advisory only when the package's
+# packument holds no non-vulnerable version, and keeps it when that packument
+# cannot be fetched, so a fix blocked by a dependent's range still gates.
+# The advisories nub drops are warned by id (the GHSA id, else the numeric
+# advisory id): the ids of a `--json` report minus those of a `--json
+# --ignore-unfixable` one. The warnings never change the gate; when either
+# report cannot be read (format change, network error), none are printed.
+# Regression: .github/tests/test_node_audit.py
+report_all=$(mktemp)
+report_fixable=$(mktemp)
+trap 'rm -f "$report_all" "$report_fixable"' EXIT
+nub audit --json >"$report_all" 2>/dev/null || true
+nub audit --json --ignore-unfixable >"$report_fixable" 2>/dev/null || true
+
+# shellcheck disable=SC2016 # JS body kept literal; $ is JS, not bash
+unfixable=$(node -e '
+const fs = require("fs");
+const ID = /^(GHSA(-[0-9a-z]{4}){3}|[0-9]+)$/;
+function ids(file) {
+  const advisories = JSON.parse(fs.readFileSync(file, "utf8")).advisories;
+  if (advisories === null || typeof advisories !== "object") throw new Error("no advisories");
+  const out = new Set();
+  for (const a of Array.isArray(advisories) ? advisories : Object.values(advisories)) {
+    const id = String((a && (a.github_advisory_id || a.id)) ?? "");
+    if (!ID.test(id)) throw new Error("advisory without a readable id");
+    out.add(id);
+  }
+  return out;
+}
+const all = ids(process.argv[1]);
+const fixable = ids(process.argv[2]);
+for (const id of [...all].filter((id) => !fixable.has(id)).sort()) console.log(id);
+' "$report_all" "$report_fixable" 2>/dev/null || true)
+
+for id in $unfixable; do
+  echo "::warning::no published fix for $id, not gating"
+done
+nub audit --ignore-unfixable

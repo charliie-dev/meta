@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+#MISE description="Show JS/TS dep tree via nub list / nub why"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={node="26.13.1",nub="0.11.3"}
+#USAGE arg "[package]" help="Filter to substring (or use --why for reverse query)"
+#USAGE flag "--why" help="Show why <package> is installed (uses 'nub why')"
+#USAGE flag "--all" help="Include transitive deps (default: direct only)"
+#USAGE flag "--json" help="Emit nub's JSON instead of the tree; with <package>, nub list filters by name or prefix"
+
+# shellcheck disable=SC2154
+set -euo pipefail
+
+json=()
+[ "${usage_json:-false}" = "true" ] && json=(--json)
+
+if [ "${usage_why:-false}" = "true" ]; then
+  if [ -z "${usage_package:-}" ]; then
+    echo "Error: --why requires <package> argument" >&2
+    exit 1
+  fi
+  nub why ${json[@]+"${json[@]}"} "$usage_package"
+  exit 0
+fi
+
+# nub list shows direct deps at --depth 0; a large depth renders the full graph.
+depth=0
+[ "${usage_all:-false}" = "true" ] && depth=9999
+cmd=(nub list --depth "$depth")
+
+if [ "${#json[@]}" -gt 0 ]; then
+  cmd+=(--json)
+  [ -n "${usage_package:-}" ] && cmd+=("$usage_package")
+  "${cmd[@]}"
+elif [ -n "${usage_package:-}" ]; then
+  "${cmd[@]}" | grep -- "$usage_package" || {
+    echo "No deps match '$usage_package'" >&2
+    exit 1
+  }
+else
+  "${cmd[@]}"
+fi

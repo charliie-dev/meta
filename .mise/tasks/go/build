@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+#MISE description="Build Go binary from cmd/"
+#MISE hide=true
+#MISE raw=true
+#MISE depends=["go:install"]
+#MISE silent="stdout"
+#USAGE arg "<name>" help="Binary name (auto-detected if cmd/ has only one entry)"
+# shellcheck disable=SC2154 # usage_name is set by mise USAGE
+
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/go-version"
+
+build_one() {
+  echo "Building $1..."
+  # Split EXTRA_BUILD_FLAGS into array to support multiple flags (e.g. "-race -v")
+  # and avoid passing an empty "" argument when unset.
+  # Using read -ra instead of bare expansion so shellharden won't re-quote it.
+  IFS=' ' read -ra extra_flags <<< "${EXTRA_BUILD_FLAGS:-}"
+  # LDFLAGS is an optional caller override (unset for plain local builds); only
+  # prepend it (with a separating space) when non-empty so the ldflags string
+  # doesn't carry a stray leading space.
+  go build -o "bin/$1" "${extra_flags[@]}" -ldflags "${LDFLAGS:+$LDFLAGS }${VERSION_LDFLAGS}" "./cmd/$1"
+}
+
+if [ "$usage_name" = "" ]; then
+  entries=(cmd/*/main.go)
+  if [ ${#entries[@]} -eq 0 ]; then
+    echo "Error: no cmd/*/main.go found"
+    exit 1
+  fi
+  for e in "${entries[@]}"; do
+    build_one "$(basename "$(dirname "$e")")"
+  done
+else
+  if [ ! -f "cmd/$usage_name/main.go" ]; then
+    echo "Error: cmd/$usage_name/main.go not found"
+    exit 1
+  fi
+  build_one "$usage_name"
+fi

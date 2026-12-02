@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+#MISE description="Fail when a language toolchain (go/python/node/nub) is pinned to different versions across mise.toml, go.mod and go.work (the toolchain directive, else the go directive; a go.mod under a tracked go.work counts only its toolchain directive), Dockerfiles, .mise/tasks image refs, workflows, .python-version and .nvmrc"
+#MISE hide=true
+#MISE raw=true
+#
+# The toolchain version is stated in files nothing at runtime connects:
+# mise.toml or go.mod's `toolchain` directive (the toolchain CI and dev
+# install; mise reads either), the Dockerfile builder image (what compiles the
+# release image) and the reusable workflows' `go_version` (what compiles
+# snapshot/release binaries). Documentation deliberately states no version, so
+# prose is out of scope here.
+# Drift does not fail loudly -- go:audit scans one toolchain while the release
+# is built by another -- and Renovate's per-language toolchain groups only
+# batch what a manager extracts, so a bump can still land in one file alone.
+#
+# Every pin must state the same full `X.Y.Z`: a shorter pin (`X.Y` image tag,
+# `X` setup-* input) is reported as SHORT and fails the gate even when it is
+# the only pin, because it cannot be compared and lets a patch drift silently;
+# two full pins that differ are DRIFT. Non-numeric values (`latest`, `stable`,
+# `${{ ... }}`) are ignored.
+set -euo pipefail
+
+# Scan the whole repository even when invoked from a nested facade
+# (e.g. a root task delegating into web/): pins in the root and in
+# sub-projects are compared together.
+if top=$(git rev-parse --show-toplevel 2>/dev/null); then
+  cd "$top"
+fi
+
+# Candidate files: tracked files inside git, every file otherwise. vendor/ can
+# be committed (-mod=vendor repos), so the excludes apply either way.
+list_files() {
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git ls-files
+  else
+    find . -type f | sed 's#^\./##'
+  fi | grep -Ev '(^|/)(vendor|node_modules|\.venv|\.git|testdata)/' || true
+}
+
+# PINS entries: "<lang>|<version>|<path:line>"
+PINS=()
+pin() { PINS+=("$1|$2|$3"); }
+
+# Leading numeric version of a value: strips an image digest and a `v` prefix,
+# keeps digits and dots. Fails (no output) for latest/stable/expressions.
+num() {
+  local v=$1
+  v=${v%%@*}
+  v=${v#v}
+  [[ $v =~ ^([0-9]+(\.[0-9]+)*) ]] || return 1
+  printf '%s' "${BASH_REMATCH[1]}"
+}
+
+# Tool / image names to a language, the same aliases the preset's toolchain
+# groups match (bare tool, mise core: backend, Docker Hub image, dhi.io image).
+lang_of() {
+  case $1 in
+    go | core:go | golang | dhi.io/golang) echo go ;;
+    python | core:python | dhi.io/python) echo python ;;
+    node | core:node | dhi.io/node) echo node ;;
+    nub | core:nub) echo nub ;;
+    *) return 1 ;;
+  esac
+}
+
+# mise.toml: `<tool> = "<version>"`, `<tool> = ["<version>", …]` (first entry,
+# as Renovate reads it) or `<tool> = { version = "<version>", … }` inside
+# [tools] only. The key may be bare or quoted and may carry mise's `core:`
+# backend prefix; values may use TOML basic ("…") or literal ('…') strings.
+scan_mise() {
+  local f=$1 sec='' n=0 line ver
+  local key='^[[:space:]]*["'"'"']?(core:)?(go|python|node|nub)["'"'"']?[[:space:]]*=[[:space:]]*'
+  local str='["'"'"']([^"'"'"']+)["'"'"']'
+  local arr='\[[[:space:]]*["'"'"']([^"'"'"']+)["'"'"']'
+  local tbl='\{.*version[[:space:]]*=[[:space:]]*["'"'"']([^"'"'"']+)["'"'"']'
+  while IFS= read -r line || [[ -n $line ]]; do
+    n=$((n + 1))
+    if [[ $line =~ ^\[([^]]+)\] ]]; then
+      sec=${BASH_REMATCH[1]}
+      continue
+    fi
+    [[ $sec == tools ]] || continue
+    if [[ $line =~ $key$str ]] || [[ $line =~ $key$arr ]] || [[ $line =~ $key$tbl ]]; then
+      if ver=$(num "${BASH_REMATCH[3]}"); then
+        pin "${BASH_REMATCH[2]}" "$ver" "$f:$n"
+      fi
+    fi
+  done <"$f"
+}
+
+# go.mod and go.work: the `toolchain goX.Y.Z` directive when present, otherwise
+# the `go` directive. Both files share this directive syntax; in workspace mode
+# Go and mise select the toolchain from go.work, so a tracked go.work is a pin
+# too and must agree with every other one. Go accepts indentation before a
+# directive (`go mod edit -json` parses it), and any run of whitespace before the
+# version. The toolchain line is what Go and mise build with; the `go` line is
+# then only the module's minimum language version. It must stay below the
+# toolchain (the go command drops a toolchain line equal to the `go` line) and
+# may lag it by any amount, so it is not compared. A go.mod without a toolchain
+# line keeps its `go` line as the pin, except under a tracked go.work: Go looks
+# for go.work from the working directory upward, so that workspace selects the
+# toolchain for its whole subtree and a member's `go` line is only its minimum.
+# There a go.mod counts only its toolchain line, if it has one.
+scan_gomod() {
+  local f=$1 n rest ver re='^[[:space:]]*go[[:space:]]*([0-9][0-9.]*)'
+  if grep -qE '^[[:space:]]*toolchain[[:space:]]+go[0-9]' "$f"; then
+    re='^[[:space:]]*toolchain[[:space:]]+go([0-9][0-9.]*)'
+  elif [[ $f == go.mod || $f == */go.mod ]] && in_workspace "$f"; then
+    return 0
+  fi
+  while IFS=: read -r n rest; do
+    [[ $rest =~ $re ]] || continue
+    if ver=$(num "${BASH_REMATCH[1]}"); then
+      pin go "$ver" "$f:$n"
+    fi
+  done < <(grep -nE '^[[:space:]]*(go|toolchain)[[:space:]]' "$f" || true)
+}
+
+# Image references (`golang:X.Y.Z-…`, `dhi.io/python:X.Y.Z-…`, `docker.io/library/node:X.Y.Z@…`)
+# whose tag starts with a digit, on the lines grep hands in. `FROM ${GO_BASE}`
+# carries no literal and is skipped; the ARG that defines GO_BASE is what gets read.
+# A trailing ` # comment` is dropped first so an example image in a comment is
+# not a pin.
+IMAGE_RE='(^|[[:space:]=/"'"'"'])(docker\.io/|dhi\.io/)?(library/)?(golang|python|node):([0-9][^[:space:]"'"'"']*)'
+scan_imagerefs() {
+  local f=$1 n rest lang ver
+  while IFS=: read -r n rest; do
+    if [[ $rest =~ ^(.*[^[:space:]])[[:space:]]+#.*$ ]]; then
+      rest=${BASH_REMATCH[1]}
+    fi
+    [[ $rest =~ $IMAGE_RE ]] || continue
+    lang=$(lang_of "${BASH_REMATCH[4]}") || continue
+    if ver=$(num "${BASH_REMATCH[5]}"); then
+      pin "$lang" "$ver" "$f:$n"
+    fi
+  done
+}
+
+# Dockerfile: FROM / ARG directives only (case-insensitive, leading whitespace
+# allowed); comments never start with a directive so they are excluded.
+scan_dockerfile() {
+  scan_imagerefs "$1" < <(grep -niE '^[[:space:]]*(FROM|ARG)[[:space:]]' "$1" || true)
+}
+
+# Repo-local mise task scripts: a builder image pinned in a shell variable
+# assignment (e.g. GO_BUILDER_IMAGE="golang:X.Y.Z-trixie") is a toolchain pin
+# too. The shared preset has no manager for these; a repo either adds its own
+# custom regex manager or bumps the value by hand -- this gate catches it
+# either way. Only assignment lines count -- optionally
+# declared with export / local / readonly / declare -- so comments and prose
+# mentioning an image are ignored.
+scan_taskfile() {
+  scan_imagerefs "$1" < <(grep -nE '^[[:space:]]*((export|local|readonly|declare)([[:space:]]+-[A-Za-z]+)*[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=["'"'"']?(docker\.io/|dhi\.io/)?(library/)?(golang|python|node):[0-9]' "$1" || true)
+}
+
+# Workflows: reusable-workflow inputs (`go_version: "X.Y.Z"`) and setup-*
+# action inputs (`go-version: 'X.Y.Z'`, `node-version: "X.Y.Z"`). Only a YAML
+# mapping key at the start of the line (after indentation, optionally as a
+# list item) counts, and lines inside a block scalar (`run: |` / `>` bodies)
+# are skipped, so `hugo-version:`, comments and script text are not pins.
+scan_workflow() {
+  local f=$1 n=0 line indent scalar_indent=-1 key val lang ver
+  local re='^[[:space:]]*(-[[:space:]]+)?(go|python|node|nub)[_-]version:[[:space:]]*["'"'"']?([0-9][^"'"'"'[:space:]]*)'
+  while IFS= read -r line || [[ -n $line ]]; do
+    n=$((n + 1))
+    [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    indent=${line%%[^[:space:]]*}
+    indent=${#indent}
+    if ((scalar_indent >= 0)); then
+      ((indent > scalar_indent)) && continue
+      scalar_indent=-1
+    fi
+    if [[ $line =~ :[[:space:]]*[\|\>][0-9+-]*[[:space:]]*(#.*)?$ ]]; then
+      scalar_indent=$indent
+      continue
+    fi
+    [[ $line =~ $re ]] || continue
+    key=${BASH_REMATCH[2]}
+    val=${BASH_REMATCH[3]}
+    lang=$(lang_of "$key") || continue
+    if ver=$(num "$val"); then
+      pin "$lang" "$ver" "$f:$n"
+    fi
+  done <"$f"
+}
+
+# Single-value version files: .python-version (pyenv / mise) and .nvmrc (nvm).
+scan_versionfile() {
+  local lang=$1 f=$2 ver
+  if ver=$(num "$(head -n 1 "$f")"); then
+    pin "$lang" "$ver" "$f:1"
+  fi
+}
+
+# Directories that hold a tracked go.work ("." for the root). in_workspace is
+# true for a file in one of them or anywhere below it.
+FILES=()
+while IFS= read -r f; do FILES+=("$f"); done < <(list_files)
+WORKSPACES=()
+for f in ${FILES[@]+"${FILES[@]}"}; do
+  case $f in
+    go.work) WORKSPACES+=(.) ;;
+    */go.work) WORKSPACES+=("${f%/go.work}") ;;
+  esac
+done
+in_workspace() {
+  local dir=. w
+  [[ $1 == */* ]] && dir=${1%/*}
+  for w in ${WORKSPACES[@]+"${WORKSPACES[@]}"}; do
+    [[ $w == . || $dir == "$w" || $dir == "$w"/* ]] && return 0
+  done
+  return 1
+}
+
+for f in ${FILES[@]+"${FILES[@]}"}; do
+  [[ -f $f ]] || continue
+  case $f in
+    mise.toml | */mise.toml | .mise.toml | */.mise.toml | .mise/config.toml | */.mise/config.toml) scan_mise "$f" ;;
+    go.mod | */go.mod | go.work | */go.work) scan_gomod "$f" ;;
+    Dockerfile | */Dockerfile | Dockerfile.* | */Dockerfile.* | *.Dockerfile) scan_dockerfile "$f" ;;
+    .mise/tasks/* | */.mise/tasks/*) scan_taskfile "$f" ;;
+    .github/workflows/*.yml | .github/workflows/*.yaml) scan_workflow "$f" ;;
+    .python-version | */.python-version) scan_versionfile python "$f" ;;
+    .nvmrc | */.nvmrc) scan_versionfile node "$f" ;;
+  esac
+done
+
+if ((${#PINS[@]} == 0)); then
+  echo "toolchain-pins: no toolchain pins found"
+  exit 0
+fi
+
+# Report every pin, then check per language: each pin must be a full X.Y.Z
+# (SHORT otherwise) and all pins must be identical (DRIFT otherwise, listing
+# each distinct version with the locations that state it).
+short=0
+drift=0
+for lang in go python node nub; do
+  ref=''
+  agree=1
+  for p in "${PINS[@]}"; do
+    IFS='|' read -r l v loc <<<"$p"
+    [[ $l == "$lang" ]] || continue
+    printf '%-48s %s=%s\n' "$loc" "$l" "$v"
+    if [[ ! $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      echo "SHORT $lang: $v at $loc (pin the full X.Y.Z)" >&2
+      short=1
+    fi
+    [[ -z $ref ]] && ref=$v
+    [[ $v == "$ref" ]] || agree=0
+  done
+  [[ -n $ref ]] || continue
+  ((agree)) && continue
+  drift=1
+  # Distinct versions in first-seen order, each with its locations.
+  seen=()
+  for p in "${PINS[@]}"; do
+    IFS='|' read -r l v loc <<<"$p"
+    [[ $l == "$lang" ]] || continue
+    case " ${seen[*]:-} " in *" $v "*) continue ;; esac
+    seen+=("$v")
+    locs=''
+    for q in "${PINS[@]}"; do
+      IFS='|' read -r l2 v2 loc2 <<<"$q"
+      [[ $l2 == "$lang" && $v2 == "$v" ]] || continue
+      locs+="${locs:+, }$loc2"
+    done
+    echo "DRIFT $lang: $v at $locs" >&2
+  done
+done
+
+if ((short || drift)); then
+  why=''
+  ((short)) && why='short pins (state the full X.Y.Z)'
+  ((drift)) && why="${why:+$why; }pins disagree (update every location in the same change; Renovate groups them under chore(<lang>.toolchain))"
+  echo "toolchain-pins: $why" >&2
+  exit 1
+fi
+echo "toolchain-pins: all pins agree"

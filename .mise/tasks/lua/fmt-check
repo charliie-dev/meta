@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Check Lua formatting with StyLua (read-only; reads stylua.toml and .styluaignore)"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"aqua:JohnnyMorganz/StyLua"="2.6.0"}
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/require-tool"
+require_tool stylua
+
+stylua --check .

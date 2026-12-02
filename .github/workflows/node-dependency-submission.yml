@@ -1,0 +1,887 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Node Dependency Submission
+
+# nub's own production view of a frozen, script-free install gates the npm
+# graph: `nub list --prod` supplies the edges, `nub licenses --prod --long` the
+# installed members, and the two must agree. Syft supplies the package evidence;
+# non-npm findings remain in the submitted snapshot and corrected SPDX artifact.
+# The project root needs exactly one nub lockfile: nub.lock (pnpm lockfile v9,
+# which GitHub's dependency graph does not read) or pnpm-lock.yaml (which the
+# dependency graph reads itself in its single-document form, so a caller with
+# that lockfile needs this workflow only where the static parse misses it).
+# npm, Yarn and Bun lockfiles are refused.
+# Callers trigger it on push, schedule or workflow_dispatch only: any other
+# event fails before checkout, so this contents: write job never checks out
+# pull-request code and always snapshots github.sha.
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        required: false
+        type: string
+        default: "."
+        description: "Repo path to the nub project root (where package.json and nub.lock or pnpm-lock.yaml live)."
+      nub_version:
+        required: false
+        type: string
+        default: "0.11.3"
+        description: "Exact nub version (X.Y.Z) supporting list --prod --json and licenses --prod --json --long."
+      node_version:
+        required: false
+        type: string
+        default: "24.21.0"
+        description: "Exact Node.js version (X.Y.Z) installed alongside nub."
+
+permissions:
+  contents: read
+
+jobs:
+  node-dependency-submission:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Prepare trusted submission helper
+        id: state
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CONTEXT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          state=$(python3 -I - <<'STATE_PY'
+          import os, pathlib, tempfile
+          parent = pathlib.Path(os.environ['RUNNER_TEMP'])
+          if not parent.is_absolute() or any(ord(c) < 32 for c in str(parent)):
+              raise ValueError('unsafe runner temp')
+          print(tempfile.mkdtemp(prefix='node-submission.', dir=parent.resolve(strict=True)))
+          STATE_PY
+          )
+          printf 'root=%s\n' "$state" >> "$GITHUB_OUTPUT"
+          cat > "$state/helper.py" <<'SUBMISSION_PY'
+          import argparse
+          import copy
+          import hashlib
+          import json
+          import os
+          from pathlib import Path, PurePosixPath
+          import re
+          import shutil
+          import subprocess
+          import tempfile
+          from urllib.parse import quote, unquote
+
+          # Triggers whose github.sha is a branch or tag commit that a repository writer put there.
+          # Pull-request events point it at contributor code and are refused, not redirected.
+          SNAPSHOT_EVENTS = {'push', 'schedule', 'workflow_dispatch'}
+          EXCLUDE = '**/node_modules/**/.github/workflows/**'
+          # nub writes pnpm lockfile v9 to nub.lock when a project has no lockfile, and keeps a
+          # pnpm-lock.yaml it finds. The dependency graph reads the lockfiles below on its own.
+          LOCKFILES = ('nub.lock', 'pnpm-lock.yaml')
+          FOREIGN_LOCKS = ('package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'bun.lock', 'bun.lockb')
+          # Files a patch path must not name: install inputs and the configuration nub reads.
+          PROTECTED = {'.git', 'node_modules', 'package.json', '.npmrc', 'nub.jsonc', 'pnpm-workspace.yaml',
+                       '.pnpmfile.cjs', '.pnpmfile.mjs', *LOCKFILES, *FOREIGN_LOCKS}
+          LOCAL = r'(?:link|file|workspace|portal):'
+          # nub prints its install report and diagnostics on stderr; diagnostics carry a level or an
+          # upper-case WARN_/ERR_ code, which no npm package name (always lower-case) can spell.
+          NUB_DIAGNOSTIC = re.compile(r'(?m)^\s*(?:WARN|ERR|ERROR)\b|\b(?:WARN|ERR)_[A-Z]')
+
+          def require(condition, message):
+              if not condition:
+                  raise ValueError(message)
+
+          def text(value):
+              require(isinstance(value, str) and value and
+                      not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value),
+                      'empty or control-character identity')
+              return value
+
+          def relative(value):
+              text(value)
+              require(not value.startswith('/') and '\\' not in value and
+                      '..' not in value.split('/'), 'unsafe relative path')
+              return PurePosixPath(value).as_posix()
+
+          def inside(root, path):
+              resolved = Path(path).resolve(strict=True)
+              require(resolved.is_relative_to(root.resolve(strict=True)), 'path escapes root')
+              return resolved
+
+          def check_tree(root):
+              root = root.resolve(strict=True)
+              for directory, dirs, files in os.walk(root, followlinks=False):
+                  for name in dirs + files:
+                      text(name)
+                      p = Path(directory) / name
+                      inside(root, p)
+                      require(p.is_file() or p.is_dir(), 'unsupported filesystem entry')
+                  dirs[:] = [d for d in dirs if d != '.git']
+
+          def pairs(items):
+              result = {}
+              for key, value in items:
+                  require(key not in result, 'duplicate JSON key')
+                  result[key] = value
+              return result
+
+          def load(path):
+              data = Path(path).read_text(encoding='utf-8')
+              return json.loads(data, object_pairs_hook=pairs,
+                                parse_constant=lambda _: require(False, 'non-finite JSON'))
+
+          def atomic(path, value):
+              path = Path(path)
+              require(not path.exists() and not path.is_symlink(), 'stale output')
+              fd, temporary = tempfile.mkstemp(prefix='.pending-', dir=path.parent)
+              try:
+                  with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                      json.dump(value, stream, ensure_ascii=True, sort_keys=True, allow_nan=False)
+                      stream.flush()
+                      os.fsync(stream.fileno())
+                  require(load(temporary) == value, 'output roundtrip failed')
+                  os.replace(temporary, path)
+              finally:
+                  if os.path.exists(temporary):
+                      os.unlink(temporary)
+
+          def commit_sha(sha):
+              require(isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{40}', sha), 'invalid SHA')
+              return sha
+
+          def snapshot_sha(event, context_sha):
+              require(event in SNAPSHOT_EVENTS, 'unsupported trigger ' + repr(event) + '; allowed: ' +
+                      ', '.join(sorted(SNAPSHOT_EVENTS)))
+              return commit_sha(context_sha)
+
+          def package_name(name):
+              text(name)
+              require(re.fullmatch(r'(?:@[A-Za-z0-9_.~-]+/)?[A-Za-z0-9_.~-]+', name) and
+                      name not in {'.', '..'}, 'invalid package name')
+              return name
+
+          def lockfile(root):
+              def present(name):
+                  return (root / name).exists() or (root / name).is_symlink()
+              found = [name for name in LOCKFILES if present(name)]
+              require(len(found) == 1, 'project needs exactly one of ' + ', '.join(LOCKFILES))
+              foreign = [name for name in FOREIGN_LOCKS if present(name)]
+              require(not foreign, 'another package manager lockfile is present: ' + ', '.join(foreign))
+              inside(root, root / found[0])
+              return found[0]
+
+          def check_lock(path):
+              # A line scan, not a YAML parse: it only refuses what the frozen install would accept.
+              lines = Path(path).read_text(encoding='utf-8').splitlines()
+              versions = [line for line in lines if line.startswith('lockfileVersion:')]
+              require(versions and all(re.fullmatch(r"lockfileVersion: '?9\.\d+'?", line) for line in versions),
+                      'unsupported lockfile version')
+              importers, section = [], None
+              for line in lines:
+                  if line and not line[0].isspace():
+                      section = line.rstrip()
+                  elif section == 'importers:' and re.fullmatch(r'  \S.*:', line):
+                      importers.append(line.strip()[:-1].strip('\'"'))
+              require(importers == ['.'], 'workspace installs require a separate project root')
+              local = re.compile(r"\bversion: '?" + LOCAL + r"|@" + LOCAL + r"|\{directory: |type: directory\b")
+              require(not any(local.search(line) for line in lines), 'local package resolution is not supported')
+
+          def children(node):
+              result = []
+              for field in ('dependencies', 'optionalDependencies'):
+                  values = node.get(field) or {}
+                  require(isinstance(values, dict), 'invalid dependencies')
+                  for key, child in values.items():
+                      package_name(key)
+                      require(isinstance(child, dict), 'invalid dependency entry')
+                      # An aliased dependency is listed under its alias; `from` names the package.
+                      name = package_name(child.get('from', key))
+                      version = text(child.get('version'))
+                      require(not re.match(LOCAL, version), 'local package resolution is not supported')
+                      result.append(((name, version), child))
+              return result
+
+          def graph(listing, project):
+              require(isinstance(listing, list) and len(listing) == 1 and isinstance(listing[0], dict),
+                      'listing must hold exactly one project')
+              top = listing[0]
+              require(Path(text(top['path'])).resolve(strict=True) == project.resolve(strict=True),
+                      'listing describes another project')
+              require(not top.get('devDependencies'), 'production listing includes devDependencies')
+              roots, edges, pending = set(), {}, []
+              for identity, child in children(top):
+                  roots.add(identity)
+                  pending.append((identity, child))
+              while pending:
+                  identity, node = pending.pop()
+                  targets = edges.setdefault(identity, set())
+                  for target, child in children(node):
+                      targets.add(target)
+                      pending.append((target, child))
+              return roots, edges
+
+          def installed_record(project, location, identity):
+              own = load(inside(project, project / location / 'package.json'))
+              name, version = identity
+              require(own.get('name') == name, 'installed name mismatch')
+              if re.match(r'^\d+\.', version):
+                  require(own.get('version') == version, 'installed version mismatch')
+
+          def npm_purl(package):
+              value = text(package['purl'])
+              require(value.startswith('pkg:npm/') and not re.search(r'%(?![0-9a-fA-F]{2})', value),
+                      'invalid npm PURL')
+              base, separator, subpath = value.partition('#')
+              base, query_separator, query = base.partition('?')
+              name, at, version = base.removeprefix('pkg:npm/').rpartition('@')
+              require(at and unquote(name, errors='strict') == package['name'] and
+                      unquote(version, errors='strict') == package['version'], 'npm PURL identity mismatch')
+              canonical = 'pkg:npm/' + quote(package_name(package['name']), safe='/') + '@' + quote(text(package['version']), safe='')
+              qualifiers = {}
+              if query_separator:
+                  require(query, 'empty npm PURL qualifiers')
+                  for item in query.split('&'):
+                      key, equals, raw = item.partition('=')
+                      require(equals and re.fullmatch(r'[a-z][a-z0-9._-]*', key) and key not in qualifiers,
+                              'invalid npm PURL qualifier')
+                      qualifiers[key] = text(unquote(raw, errors='strict'))
+              suffix = ''
+              if separator:
+                  parts = [text(unquote(part, errors='strict')) for part in subpath.split('/')]
+                  require(all(part not in {'.', '..'} and '/' not in part and '\\' not in part for part in parts),
+                          'invalid npm PURL subpath')
+                  suffix = '#' + '/'.join(quote(part, safe='') for part in parts)
+              query = '?' + '&'.join(key + '=' + quote(value, safe='')
+                                     for key, value in sorted(qualifiers.items())) if qualifiers else ''
+              return canonical + suffix, canonical + query + suffix
+
+          def inventory_members(inventory, project):
+              require(isinstance(inventory, list), 'invalid native inventory')
+              members, seen_paths = {}, set()
+              for entry in inventory:
+                  require(isinstance(entry, dict), 'invalid native inventory entry')
+                  identity = (package_name(entry['name']), text(entry['version']))
+                  p = Path(text(entry['path']))
+                  require(p.is_absolute(), 'native path is not absolute')
+                  inside(project, p)
+                  lexical_root = project if p.is_relative_to(project) else project.resolve()
+                  require(p.is_relative_to(lexical_root), 'native path is outside project')
+                  location = relative(p.relative_to(lexical_root).as_posix())
+                  require(location.split('/')[0] == 'node_modules', 'native path is not an installation')
+                  installed_record(project, location, identity)
+                  require(location not in seen_paths, 'duplicate native path')
+                  seen_paths.add(location)
+                  members.setdefault(identity, set()).add(location)
+              return members
+
+          def references(document):
+              packages = document['artifacts']
+              require(isinstance(packages, list), 'invalid artifacts')
+              ids = [text(p['id']) for p in packages]
+              ids += [text(f['id']) for f in document.get('files', [])]
+              ids.append(text(document['source']['id']))
+              require(len(ids) == len(set(ids)), 'duplicate source/package/file ID')
+              ids = set(ids)
+              for relation in document['artifactRelationships']:
+                  require(relation['parent'] in ids and relation['child'] in ids,
+                          'dangling native relationship')
+
+          def normalize(raw, listing, inventory, project, scan_root, lock):
+              references(raw)
+              require(lock in LOCKFILES, 'unsupported lockfile')
+              require(raw['descriptor']['name'] == 'syft', 'unexpected detector')
+              require(raw['descriptor']['configuration']['packages']['javascript']
+                      ['include-dev-dependencies'] is True, 'Syft dev inventory is disabled')
+              require(raw['source']['type'] == 'directory', 'unexpected source type')
+              source_path = Path(text(raw['source']['metadata']['path']))
+              if source_path.is_absolute():
+                  require(source_path.resolve(strict=True) == scan_root.resolve(strict=True), 'unexpected scan source')
+              else:
+                  relative(source_path.as_posix())
+              roots, edges = graph(listing, project)
+              members = inventory_members(inventory, project)
+              require(set(members) == set(edges), 'native production inventory differs from dependency listing')
+              result = copy.deepcopy(raw)
+              removed = {p['id'] for p in raw['artifacts'] if p['type'] == 'npm'}
+              result['artifacts'] = [p for p in result['artifacts'] if p['id'] not in removed]
+              aliases, selected = {}, {}
+              for identity in sorted(edges):
+                  name, version = identity
+                  # Evidence is the root lockfile entry or the package.json nub installed for this
+                  # identity; a nested project's lockfile or package.json never stands in for it.
+                  installed = ['/' + location + '/package.json' for location in sorted(members[identity])]
+                  evidence = {'/' + lock, *installed}
+                  candidates = [p for p in raw['artifacts'] if p['type'] == 'npm' and
+                                p['name'] == name and p['version'] == version and
+                                any(loc.get('path') in evidence or loc.get('accessPath') in evidence
+                                    for loc in p.get('locations', []))]
+                  require(bool(candidates), 'production package missing from root Syft evidence: ' +
+                          name + '@' + version)
+                  for candidate in candidates:
+                      for loc in candidate['locations']:
+                          relative(text(loc['path']).removeprefix('/'))
+                  purls = {npm_purl(candidate)[1] for candidate in candidates}
+                  require(len(purls) == 1, 'conflicting npm PURLs')
+                  candidate = sorted(candidates, key=lambda p: p['id'])[0]
+                  package = copy.deepcopy(candidate)
+                  package['id'] = hashlib.sha256(('npm:' + name + '@' + version).encode()).hexdigest()[:16]
+                  package['locations'] = copy.deepcopy(candidate['locations'])
+                  for path in installed:
+                      location = {'path': path, 'accessPath': path}
+                      if location not in package['locations']:
+                          package['locations'].append(location)
+                  package['purl'] = next(iter(purls))
+                  for item in candidates:
+                      aliases.setdefault(item['id'], set()).add(package['id'])
+                  selected[identity] = package
+                  result['artifacts'].append(package)
+              relationships = []
+              for relation in raw['artifactRelationships']:
+                  parent, child = relation['parent'], relation['child']
+                  if relation['type'] == 'dependency-of' and parent in removed and child in removed:
+                      continue
+                  parents = aliases.get(parent, set()) if parent in removed else {parent}
+                  children_ = aliases.get(child, set()) if child in removed else {child}
+                  for new_parent in sorted(parents):
+                      for new_child in sorted(children_):
+                          item = copy.deepcopy(relation)
+                          item.update(parent=new_parent, child=new_child)
+                          relationships.append(item)
+              for dependent, targets in sorted(edges.items()):
+                  for dependency in sorted(targets):
+                      relationships.append({'parent': selected[dependency]['id'],
+                                            'child': selected[dependent]['id'], 'type': 'dependency-of'})
+              result['artifactRelationships'] = list({json.dumps(r, sort_keys=True): r
+                                                      for r in relationships}.values())
+              references(result)
+              return result, selected, roots, edges
+
+          def strip_emojis(value):
+              # The action's UTF-16 surrogate-pair range covers U+1F000 through U+10FFFF.
+              ranges = ((0x2700, 0x27bf), (0xe000, 0xf8ff), (0x1f000, 0x10ffff))
+              return ''.join(c for c in value if not any(low <= ord(c) <= high for low, high in ranges))
+
+          def snapshot(converted, selected, roots, edges, source, context, source_prefix='.', native=None):
+              result = copy.deepcopy(converted)
+              require(result['detector']['name'] == 'syft' and
+                      result['detector']['url'] == 'https://github.com/anchore/syft', 'detector changed')
+              if 'manifests' not in result:
+                  require(native is not None and native['artifacts'] == [],
+                          'conversion omitted nonempty inventory manifests')
+                  result['manifests'] = {}
+              require(isinstance(result['manifests'], dict), 'invalid converted manifests')
+              npm_nodes, identity_keys = {}, {}
+              for identity, package in sorted(selected.items()):
+                  key, purl = npm_purl(package)
+                  require(key not in npm_nodes, 'conflicting npm identity keys')
+                  npm_nodes[key] = {'package_url': purl, 'scope': 'runtime',
+                                    'relationship': 'direct' if identity in roots else 'indirect',
+                                    'dependencies': []}
+                  identity_keys[identity] = key
+              for identity, targets in edges.items():
+                  npm_nodes[identity_keys[identity]]['dependencies'] = sorted(identity_keys[t] for t in targets)
+              aliases = {}
+              for manifest in result['manifests'].values():
+                  for key, node in manifest['resolved'].items():
+                      value = node['package_url']
+                      if value.startswith('pkg:npm/'):
+                          base = value.partition('#')[0].partition('?')[0].removeprefix('pkg:npm/')
+                          name, _, version = base.rpartition('@')
+                          canonical, purl = npm_purl({'purl': value, 'name': unquote(name, errors='strict'),
+                                                      'version': unquote(version, errors='strict')})
+                          require(canonical in npm_nodes and npm_nodes[canonical]['package_url'] == purl,
+                                  'conversion changed npm identity or source')
+                          require(aliases.setdefault(key, canonical) == canonical, 'ambiguous converted npm key')
+              manifests = {}
+              retained = {key for manifest in result['manifests'].values()
+                          for key, node in manifest['resolved'].items()
+                          if not node['package_url'].startswith('pkg:npm/')}
+              require(not retained.intersection(npm_nodes), 'cross-ecosystem identity collision')
+              source_path = source.resolve(strict=True)
+              wd = relative(context['working_directory'])
+              lock = context['lockfile']
+              require(lock in LOCKFILES, 'unsupported lockfile')
+              for key, manifest in result['manifests'].items():
+                  resolved = {k: v for k, v in manifest['resolved'].items()
+                              if not v['package_url'].startswith('pkg:npm/')}
+                  if not resolved:
+                      continue
+                  original = text(manifest['file']['source_location'])
+                  path = Path(original)
+                  if path.is_absolute():
+                      require(path.is_relative_to(source_path), 'manifest source escapes scan root')
+                      original = path.relative_to(source_path).as_posix()
+                  elif not Path(source_prefix).is_absolute() and source_prefix != '.':
+                      prefix = PurePosixPath(relative(source_prefix))
+                      require(PurePosixPath(original).is_relative_to(prefix), 'manifest source prefix differs')
+                      original = PurePosixPath(original).relative_to(prefix).as_posix()
+                  original = relative(original)
+                  new_key = (PurePosixPath(wd) / original).as_posix()
+                  require(new_key not in manifests, 'manifest collision')
+                  for node in resolved.values():
+                      targets = {aliases.get(d, d) for d in (node.get('dependencies') or [])}
+                      node['dependencies'] = sorted(d for d in targets if d in retained or
+                                                    (native is None and d in npm_nodes))
+                  manifest['name'] = new_key
+                  manifest['file']['source_location'] = new_key
+                  manifest['resolved'] = resolved
+                  manifests[new_key] = manifest
+              manifest_path = (PurePosixPath(wd) / lock).as_posix()
+              require(manifest_path not in manifests, 'npm manifest collision')
+              manifests[manifest_path] = {'name': manifest_path,
+                                          'file': {'source_location': manifest_path}, 'resolved': npm_nodes}
+              if native is not None:
+                  packages = {package['id']: package for package in native['artifacts']}
+                  npm_ids = {package['id']: identity_keys[identity] for identity, package in selected.items()}
+                  by_url, by_key = {}, {}
+                  for manifest in manifests.values():
+                      for key, node in manifest['resolved'].items():
+                          by_url.setdefault(node['package_url'], set()).add(key)
+                          by_key.setdefault(key, []).append(node)
+                  def cross_key(identifier):
+                      if identifier in npm_ids:
+                          return npm_ids[identifier]
+                      matches = by_url.get(packages[identifier].get('purl'), set())
+                      require(len(matches) == 1, 'cross-ecosystem package identity is unresolved')
+                      return next(iter(matches))
+                  for relation in native['artifactRelationships']:
+                      parent, child = relation['parent'], relation['child']
+                      if (relation['type'] == 'dependency-of' and parent in packages and child in packages and
+                              ((parent in npm_ids) != (child in npm_ids))):
+                          dependency, dependent = cross_key(parent), cross_key(child)
+                          for node in by_key[dependent]:
+                              node['dependencies'] = sorted(set(node['dependencies']) | {dependency})
+              result['manifests'] = manifests
+              result['sha'] = commit_sha(context['sha'])
+              result['ref'] = text(context['ref'])
+              result['job'] = {'id': text(context['run_id']),
+                               'correlator': text(strip_emojis(text(context['workflow']) + '_' +
+                                                              text(context['job'])))}
+              validate_snapshot(result)
+              return result
+
+          def validate_snapshot(document):
+              require(document['version'] == 0 and isinstance(document['manifests'], dict), 'invalid snapshot')
+              text(document['scanned'])
+              all_keys = {key for manifest in document['manifests'].values() for key in manifest['resolved']}
+              for name, manifest in document['manifests'].items():
+                  relative(name)
+                  require(manifest['file']['source_location'] == name, 'invalid source location')
+                  for key, node in manifest['resolved'].items():
+                      text(key)
+                      text(node['package_url'])
+                      require(node['relationship'] in {'direct', 'indirect'} and
+                              node['scope'] in {'runtime', 'development'}, 'invalid dependency classification')
+                      require(all(d in all_keys for d in node.get('dependencies', [])),
+                              'dangling GitHub dependency')
+
+          def validate_spdx(document, selected, edges, native=None):
+              require(document['spdxVersion'].startswith('SPDX-'), 'invalid SPDX')
+              ids = {document['SPDXID']}
+              ids.update(p['SPDXID'] for p in document.get('packages', []))
+              ids.update(f['SPDXID'] for f in document.get('files', []))
+              for relation in document.get('relationships', []):
+                  require(relation['spdxElementId'] in ids and
+                          relation['relatedSpdxElement'] in ids | {'NONE', 'NOASSERTION'}, 'dangling SPDX reference')
+              npm = {r['referenceLocator'] for p in document.get('packages', [])
+                     for r in p.get('externalRefs', []) if r['referenceType'] == 'purl' and
+                     r['referenceLocator'].startswith('pkg:npm/')}
+              require(npm == {p['purl'] for p in selected.values()}, 'SPDX npm inventory differs')
+              mapped = {}
+              for identity, package in selected.items():
+                  matches = [p['SPDXID'] for p in document.get('packages', [])
+                             if p['SPDXID'].endswith('-' + package['id'])]
+                  require(len(matches) == 1, 'SPDX package identity lost')
+                  mapped[identity] = matches[0]
+              expected = {(mapped[dependency], mapped[dependent])
+                          for dependent, targets in edges.items() for dependency in targets}
+              actual = {(r['spdxElementId'], r['relatedSpdxElement'])
+                        for r in document.get('relationships', []) if r['relationshipType'] == 'DEPENDENCY_OF'
+                        and r['spdxElementId'] in mapped.values() and r['relatedSpdxElement'] in mapped.values()}
+              require(actual == expected, 'SPDX dependency graph differs')
+              if native is not None:
+                  package_ids = {package['id'] for package in native['artifacts']}
+                  links = [(r['parent'], r['child']) for r in native['artifactRelationships']
+                           if r['type'] == 'dependency-of' and r['parent'] in package_ids and r['child'] in package_ids]
+                  spdx_ids = {}
+                  for identifier in {endpoint for link in links for endpoint in link}:
+                      matches = [p['SPDXID'] for p in document.get('packages', [])
+                                 if p['SPDXID'].endswith('-' + identifier)]
+                      require(len(matches) == 1, 'SPDX related package identity lost')
+                      spdx_ids[identifier] = matches[0]
+                  expected = {(spdx_ids[parent], spdx_ids[child]) for parent, child in links}
+                  actual = {(r['spdxElementId'], r['relatedSpdxElement'])
+                            for r in document.get('relationships', []) if r['relationshipType'] == 'DEPENDENCY_OF'
+                            and r['spdxElementId'] in spdx_ids.values() and r['relatedSpdxElement'] in spdx_ids.values()}
+                  require(actual == expected, 'SPDX retained dependency graph differs')
+
+          def safe_env(state):
+              home = state / 'home'
+              home.mkdir(exist_ok=True)
+              # nub reads npm_config_* like .npmrc keys. The store and its virtual store stay in the
+              # run-owned state, so installed paths never leave the project; the advisory probe is off
+              # because this job inventories the committed lockfile and gates nothing on advisories.
+              return {'HOME': str(home), 'XDG_CONFIG_HOME': str(home), 'XDG_CACHE_HOME': str(state / 'cache'),
+                      'XDG_DATA_HOME': str(state / 'data'), 'PATH': '/usr/bin:/bin',
+                      'TMPDIR': str(state), 'LANG': 'C.UTF-8', 'NO_COLOR': '1',
+                      'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
+                      'GIT_TERMINAL_PROMPT': '0',
+                      'npm_config_store_dir': str(state / 'store'),
+                      'npm_config_cache_dir': str(state / 'cache'),
+                      'npm_config_enable_global_virtual_store': 'false',
+                      'npm_config_ignore_scripts': 'true',
+                      'npm_config_advisory_check': 'off'}
+
+          def execute(command, state, cwd, output=None):
+              completed = subprocess.run(command, cwd=cwd, env=safe_env(state),
+                                         capture_output=True, timeout=600, check=False)
+              diagnostic = completed.stderr.decode('utf-8', errors='replace')
+              require(completed.returncode == 0, 'command failed: ' + diagnostic)
+              if len(command) > 1 and command[1] in {'list', 'licenses'}:
+                  require(completed.stderr == b'', 'native inventory diagnostic: ' + diagnostic)
+              if len(command) > 1 and command[1] == 'convert':
+                  diagnostic = re.sub(r'(?m)^\[\d+\]  WARN convert is an experimental feature, '
+                                      r'run `syft convert -h` for help\n?', '', diagnostic)
+              if len(command) > 1 and command[1] == 'install':
+                  # The install report names every package, so only nub's diagnostic markers count.
+                  diagnostic += completed.stdout.decode('utf-8', errors='replace')
+                  require(not NUB_DIAGNOSTIC.search(diagnostic), 'incomplete command output: ' + diagnostic)
+              else:
+                  require(not re.search(r'(?i)\b(warn(?:ing)?|error|skipp(?:ed|ing))\b', diagnostic),
+                          'incomplete command output: ' + diagnostic)
+              if output:
+                  require(not output.exists(), 'stale command output')
+                  output.write_bytes(completed.stdout)
+              return completed.stdout
+
+          def configs(state):
+              require(state.is_absolute() and state.is_dir() and not state.is_symlink() and
+                      state.stat().st_uid == os.getuid() and state.stat().st_mode & 0o077 == 0,
+                      'configuration root is not private')
+              require(not (state / 'syft.yaml').is_symlink(), 'unsafe configuration path')
+              # Syft's directory scan reads lockfiles only; nub.lock is not one it knows, so the
+              # installed-package cataloger adds the package.json nub installed for each package.
+              (state / 'syft.yaml').write_text('check-for-app-update: false\n'
+                                              'select-catalogers:\n'
+                                              '  - "+javascript-package-cataloger"\n'
+                                              'javascript:\n'
+                                              '  include-dev-dependencies: true\n'
+                                              '  search-remote-licenses: false\n')
+
+          def finish(args):
+              state, project, source = Path(args.state), Path(args.project), Path(args.source)
+              require(not state.resolve().is_relative_to(source.resolve()) and
+                      not state.resolve().is_relative_to(project.resolve()), 'outputs are inside scan inputs')
+              context = load(args.context)
+              # A failed rerun cannot expose an earlier validated publication.
+              require(not (state / 'published').exists(), 'stale publication')
+              require(Path(args.inventory_stderr).read_bytes() == b'', 'native inventory warning')
+              raw = load(args.raw)
+              prefix = text(raw['source']['metadata']['path'])
+              if not Path(prefix).is_absolute():
+                  require(relative(prefix) in {'.', relative(context['working_directory'])}, 'unexpected source prefix')
+              corrected, selected, roots, edges = normalize(raw, load(args.listing), load(args.inventory),
+                                                            project, source, context['lockfile'])
+              atomic(state / 'corrected.syft.json', corrected)
+              for format_name, filename in [('spdx-json', 'converted.spdx.json'), ('github-json', 'converted.github.json')]:
+                  output = state / filename
+                  execute([args.syft, 'convert', str(state / 'corrected.syft.json'),
+                           '--config', str(state / 'syft.yaml'), '-o', format_name], state, state, output)
+              spdx = load(state / 'converted.spdx.json')
+              validate_spdx(spdx, selected, edges, corrected)
+              final = snapshot(load(state / 'converted.github.json'), selected, roots, edges, source, context, prefix, corrected)
+              publication = state / 'publication-pending'
+              publication.mkdir()
+              try:
+                  artifact = text(context['repository'].split('/')[-1]) + '-' + text(context['job']) + '.spdx.json'
+                  require(re.fullmatch(r'[A-Za-z0-9_.-]+', artifact), 'unsafe artifact name')
+                  atomic(publication / artifact, spdx)
+                  atomic(publication / 'snapshot.json', final)
+                  atomic(publication / 'receipt.json', {'sha256': hashlib.sha256(
+                      (publication / 'snapshot.json').read_bytes()).hexdigest(), 'sha': context['sha']})
+                  os.replace(publication, state / 'published')
+              finally:
+                  if publication.exists():
+                      shutil.rmtree(publication)
+              return artifact
+
+          def input_hashes(root, names):
+              hashes = {}
+              for name in names:
+                  path = root / relative(name)
+                  resolved = inside(root, path)
+                  require(resolved.is_file(), 'installation input is not a regular file')
+                  if name not in {'package.json', *LOCKFILES}:
+                      require(not path.is_symlink(), 'patch input must be a regular file')
+                  hashes[name] = hashlib.sha256(resolved.read_bytes()).hexdigest()
+              return hashes
+
+          def stage_install_inputs(root, project, lock):
+              # Only the manifest, the lockfile and the patch files reach the install: project
+              # configuration (.npmrc, nub.jsonc, pnpm-workspace.yaml, .pnpmfile.*) stays behind, so
+              # a lockfile that depends on it fails the frozen install instead of running it.
+              manifest = load(inside(root, root / 'package.json'))
+              require(isinstance(manifest, dict), 'invalid package.json')
+              patches = {}
+              for source in (manifest, manifest.get('pnpm') or {}):
+                  require(isinstance(source, dict), 'invalid pnpm manifest field')
+                  declared = source.get('patchedDependencies') or {}
+                  require(isinstance(declared, dict), 'invalid patched dependencies')
+                  patches.update(declared)
+              names = {'package.json', lock}
+              for identity, value in patches.items():
+                  text(identity)
+                  require(isinstance(value, str), 'invalid patch path')
+                  name = relative(value)
+                  parts = PurePosixPath(name).parts
+                  require(parts and not any(part in PROTECTED or part.startswith('.env') for part in parts),
+                          'unsafe patch path')
+                  names.add(name)
+              hashes = input_hashes(root, sorted(names))
+              require(not any(project.iterdir()), 'installation project is not empty')
+              for name in hashes:
+                  target = project / name
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copyfile(inside(root, root / name), target)
+              require(input_hashes(project, hashes) == hashes and input_hashes(root, hashes) == hashes,
+                      'installation inputs changed during staging')
+              return hashes
+
+          def prepare(workspace, wd):
+              workspace = Path(workspace).resolve(strict=True)
+              root = inside(workspace, workspace / relative(wd))
+              require(root.is_dir(), 'project is not a directory')
+              inside(root, root / 'package.json')
+              lockfile(root)
+              check_tree(root)
+              return root
+
+          def main():
+              parser = argparse.ArgumentParser()
+              parser.add_argument('command', choices=['guard', 'prepare', 'run', 'finish'])
+              for name in ('state', 'workspace', 'wd', 'sha', 'nub', 'syft', 'project', 'source',
+                           'raw', 'listing', 'inventory', 'inventory-stderr', 'context', 'parent'):
+                  parser.add_argument('--' + name)
+              args = parser.parse_args()
+              if args.command == 'guard':
+                  snapshot_sha(os.environ['EVENT_NAME'], os.environ['CONTEXT_SHA'])
+              elif args.command == 'prepare':
+                  prepare(args.workspace, args.wd)
+              elif args.command == 'finish':
+                  configs(Path(args.state))
+                  finish(args)
+              else:
+                  state = Path(args.state).resolve(strict=True)
+                  root = prepare(args.workspace, args.wd)
+                  lock = lockfile(root)
+                  head = execute(['/usr/bin/git', '-C', args.workspace, 'rev-parse', 'HEAD'], state, state)
+                  require(head.decode().strip() == commit_sha(args.sha), 'checkout SHA mismatch')
+                  configs(state)
+                  project = state / 'project'
+                  project.mkdir()
+                  hashes = stage_install_inputs(root, project, lock)
+                  check_lock(project / lock)
+                  install = [args.nub, 'install', '--frozen-lockfile', '--ignore-scripts', '--ignore-pnpmfile']
+                  execute(install, state, project)
+                  require(input_hashes(project, hashes) == hashes and input_hashes(root, hashes) == hashes,
+                          'installation inputs changed')
+                  check_tree(project)
+                  listing = execute([args.nub, 'list', '--prod', '--json', '--depth', 'Infinity'], state, project)
+                  (state / 'listing.json').write_bytes(listing)
+                  inventory = execute([args.nub, 'licenses', '--prod', '--json', '--long'], state, project)
+                  (state / 'inventory.json').write_bytes(inventory)
+                  (state / 'inventory.stderr').write_bytes(b'')
+                  require(not (root / 'node_modules').exists(), 'checkout contains node_modules')
+                  if (project / 'node_modules').exists():
+                      shutil.copytree(project / 'node_modules', root / 'node_modules', symlinks=True)
+                  check_tree(root)
+                  execute([args.syft, 'scan', 'dir:' + str(root), '--config', str(state / 'syft.yaml'),
+                           '--source-name', os.environ['REPOSITORY'], '--source-version', args.sha,
+                           '--exclude', EXCLUDE, '-o', 'syft-json'], state, state, state / 'raw.syft.json')
+                  context = {key: os.environ[name] for key, name in (
+                      ('repository', 'REPOSITORY'), ('workflow', 'WORKFLOW'), ('job', 'JOB'),
+                      ('run_id', 'RUN_ID'), ('ref', 'REF'))}
+                  context.update(sha=args.sha, working_directory=args.wd, lockfile=lock)
+                  atomic(state / 'context.json', context)
+                  args.project, args.source = str(project), str(root)
+                  args.raw, args.listing = str(state / 'raw.syft.json'), str(state / 'listing.json')
+                  args.inventory = str(state / 'inventory.json')
+                  args.inventory_stderr, args.context = str(state / 'inventory.stderr'), str(state / 'context.json')
+                  artifact = finish(args)
+                  with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                      output.write('artifact=' + artifact + '\n')
+
+          if __name__ == '__main__':
+              main()
+          SUBMISSION_PY
+          python3 -I "$state/helper.py" guard
+
+      # The guard above fails every trigger outside SNAPSHOT_EVENTS, so the run's own commit is
+      # never pull-request code. No ref input: checkout's default fetches github.sha, the build
+      # step asserts HEAD == SNAPSHOT_SHA, and CodeQL has no ref expression to treat as untrusted.
+      - name: Checkout snapshot commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Validate checkout containment
+        env:
+          STATE: ${{ steps.state.outputs.root }}
+          RAW_WD: ${{ inputs.working_directory }}
+        run: python3 -I "$STATE/helper.py" prepare --workspace "$GITHUB_WORKSPACE" --wd "$RAW_WD"
+
+      # node and nub are installed by mise under a mise root inside the run-owned state, which the
+      # final step removes. The install step keeps mise's data, cache, state and config
+      # directories there and stops config discovery at that root (MISE_CEILING_PATHS), so mise
+      # reads only the two-tool mise.toml written here: the caller's mise configuration and the
+      # runner user's global mise configuration never reach the install.
+      - name: Prepare nub install
+        env:
+          STATE: ${{ steps.state.outputs.root }}
+          NODE_VERSION: ${{ inputs.node_version }}
+          NUB_VERSION: ${{ inputs.nub_version }}
+        run: |
+          set -euo pipefail
+          for value in "$NODE_VERSION" "$NUB_VERSION"; do
+            if [[ ! "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::node_version and nub_version must be exact X.Y.Z versions"
+              exit 1
+            fi
+          done
+          mise_root="${STATE}/mise"
+          if [ -e "$mise_root" ] || [ -L "$mise_root" ]; then
+            echo "::error::stale submission mise root"
+            exit 1
+          fi
+          umask 077
+          mkdir -m 0700 -- "$mise_root" "${mise_root}/work"
+          printf '[tools]\nnode = "%s"\nnub = "%s"\n' "$NODE_VERSION" "$NUB_VERSION" > "${mise_root}/work/mise.toml"
+
+      # Same action pin and mise version as mise-task.yml. Presetting MISE_TRUSTED_CONFIG_PATHS
+      # and MISE_YES in the step env keeps the action from exporting its own defaults for them
+      # to later steps; with env, export_path and add_shims_to_path off, later steps receive only
+      # the mise binary directory on PATH and MISE_LOG_LEVEL. cache: false, so the install never
+      # runs a mise, node or nub binary restored from the Actions cache, which other workflow
+      # runs can write. github_token is the job token, handed only to the action's own mise
+      # process for GitHub release lookups.
+      - name: Install nub
+        id: nub-install
+        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        env:
+          MISE_DATA_DIR: ${{ steps.state.outputs.root }}/mise/data
+          MISE_CACHE_DIR: ${{ steps.state.outputs.root }}/mise/cache
+          MISE_STATE_DIR: ${{ steps.state.outputs.root }}/mise/state
+          MISE_CONFIG_DIR: ${{ steps.state.outputs.root }}/mise/config
+          MISE_CEILING_PATHS: ${{ steps.state.outputs.root }}/mise
+          MISE_TRUSTED_CONFIG_PATHS: ${{ steps.state.outputs.root }}/mise/work
+          MISE_YES: "1"
+        with:
+          version: "2026.10.25"
+          cache: false
+          working_directory: ${{ steps.state.outputs.root }}/mise/work
+          env: false
+          export_path: false
+          add_shims_to_path: false
+          github_token: ${{ github.token }}
+
+      - name: Download released Syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          syft-version: v1.54.1
+
+      - name: Build and validate production submission
+        id: build
+        env:
+          STATE: ${{ steps.state.outputs.root }}
+          RAW_WD: ${{ inputs.working_directory }}
+          SNAPSHOT_SHA: ${{ github.sha }}
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          TOOL_VERSIONS: ${{ steps.nub-install.outputs.versions }}
+          REPOSITORY: ${{ github.repository }}
+          WORKFLOW: ${{ github.workflow }}
+          JOB: ${{ github.job }}
+          RUN_ID: ${{ github.run_id }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          nub_dir="$(printf '%s' "${TOOL_VERSIONS:-}" | jq -r '.nub[0].install_path // empty')"
+          case "$nub_dir" in
+            "${STATE}/mise/data/installs/"*) ;;
+            *)
+              echo "::error::nub is not installed under the run-owned mise root"
+              exit 1
+              ;;
+          esac
+          nub_bin="${nub_dir}/bin/nub"
+          if [ ! -f "$nub_bin" ] || [ -L "$nub_bin" ] || [ ! -x "$nub_bin" ]; then
+            echo "::error::installed nub is not a regular non-symlink executable"
+            exit 1
+          fi
+          python3 -I "$STATE/helper.py" run --state "$STATE" --workspace "$GITHUB_WORKSPACE" \
+            --wd "$RAW_WD" --sha "$SNAPSHOT_SHA" --nub "$nub_bin" --syft "$SYFT"
+
+      - name: Submit validated snapshot
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          STATE: ${{ steps.state.outputs.root }}
+          SNAPSHOT_SHA: ${{ github.sha }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const crypto = require('node:crypto');
+            const root = fs.realpathSync(process.env.STATE);
+            const file = path.join(root, 'published', 'snapshot.json');
+            if (fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile()) {
+              throw new Error('unsafe snapshot publication');
+            }
+            const bytes = fs.readFileSync(file);
+            const receipt = JSON.parse(fs.readFileSync(path.join(root, 'published', 'receipt.json')));
+            const snapshot = JSON.parse(bytes);
+            if (crypto.createHash('sha256').update(bytes).digest('hex') !== receipt.sha256 ||
+                snapshot.sha !== process.env.SNAPSHOT_SHA || receipt.sha !== snapshot.sha) {
+              throw new Error('snapshot publication validation failed');
+            }
+            const response = await github.request('POST /repos/{owner}/{repo}/dependency-graph/snapshots', {
+              ...snapshot, owner: context.repo.owner, repo: context.repo.repo
+            });
+            const result = response.data?.result;
+            if (response.status !== 201 || !['SUCCESS', 'ACCEPTED'].includes(result)) {
+              const details = {status: response.status, result: result ?? null,
+                               message: response.data?.message ?? null};
+              throw new Error(`snapshot submission failed: ${JSON.stringify(details)}`);
+            }
+
+      - name: Archive corrected SPDX
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.build.outputs.artifact }}
+          path: ${{ steps.state.outputs.root }}/published/${{ steps.build.outputs.artifact }}
+          if-no-files-found: error
+
+      # Removes the helper state, the staged install, nub's store and the mise root with it.
+      - name: Remove run-owned submission files
+        if: always() && steps.state.outputs.root != ''
+        env:
+          STATE: ${{ steps.state.outputs.root }}
+        run: |
+          python3 -I - <<'CLEANUP_PY'
+          import os, pathlib, re, shutil, stat
+          path = pathlib.Path(os.environ['STATE'])
+          parent = pathlib.Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+          if path.parent != parent or not re.fullmatch(r'node-submission\.[A-Za-z0-9_]+', path.name):
+              raise ValueError('cleanup target is not run-owned')
+          if path.exists() or path.is_symlink():
+              mode = path.lstat()
+              if not stat.S_ISDIR(mode.st_mode) or mode.st_uid != os.getuid() or stat.S_IMODE(mode.st_mode) != 0o700:
+                  raise ValueError('unsafe cleanup root')
+              # The store and mise installs hold read-only directories that rmtree cannot enter.
+              for directory, dirs, _ in os.walk(path, followlinks=False):
+                  for name in dirs:
+                      child = pathlib.Path(directory) / name
+                      if not child.is_symlink():
+                          child.chmod(stat.S_IMODE(child.lstat().st_mode) | stat.S_IRWXU)
+              shutil.rmtree(path)
+          CLEANUP_PY

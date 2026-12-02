@@ -1,0 +1,66 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: Go Dependency Submission
+
+# Resolves the Go module's dependency graph and submits it to GitHub's
+# Dependency Submission API (Dependency graph / Dependabot alerts). The `go`
+# resolver fetches only public modules, so the job needs no credential beyond
+# its own github.token. Callers add a job that `uses:` this workflow.
+on:
+  workflow_call:
+    inputs:
+      go_mod_path:
+        required: false
+        type: string
+        default: "go.mod"
+        description: "Repo path to the go.mod file used to detect dependencies."
+      go_build_target:
+        required: false
+        type: string
+        default: ""
+        description: "Build target to detect build dependencies for (e.g. './cmd/app'). Empty uses the action default of 'all' (every build target, including tests and tools)."
+
+permissions:
+  contents: read
+
+jobs:
+  go-dependency-submission:
+    # Pinned to ubuntu-latest: no caller passes a custom runner.
+    runs-on: ubuntu-latest
+    permissions:
+      # required to submit the resolved graph to the Dependency Submission API
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          # Do not persist the GITHUB_TOKEN into the checkout so later steps
+          # cannot be coerced into using it (CodeQL actions/untrusted-checkout).
+          persist-credentials: false
+
+      # Two variants so go-build-target is genuinely OMITTED when go_build_target
+      # is empty -- the action then applies its own default ('all', every build
+      # target including tests and tools) instead of us hardcoding it here.
+      #
+      # Pinned to an UNRELEASED main commit on purpose. The latest tagged release
+      # (v2.0.3) keys its package cache by PURL name only, so two modules whose
+      # final path element is identical (e.g. cloud.google.com/go and
+      # github.com/cncf/xds/go both -> name "go") trip an "expected no more than
+      # one package in cache with namespace+name" assertion and crash. main fixes
+      # it (913bb85 "Fix shared namespace package bug", matching on
+      # namespace+name). No tag carries the fix yet; move to the next release tag
+      # once it is cut. There is no continue-on-error here, so a submission
+      # failure surfaces.
+      - name: Submit Go dependency graph (all targets)
+        if: inputs.go_build_target == ''
+        uses: actions/go-dependency-submission@bc8bc528058f8783a71277e474972be5d8dc4f94 # main@2026-05-26 (unreleased namespace-collision fix 913bb85)
+        with:
+          go-mod-path: ${{ inputs.go_mod_path }}
+
+      - name: Submit Go dependency graph (target)
+        if: inputs.go_build_target != ''
+        uses: actions/go-dependency-submission@bc8bc528058f8783a71277e474972be5d8dc4f94 # main@2026-05-26 (unreleased namespace-collision fix 913bb85)
+        with:
+          go-mod-path: ${{ inputs.go_mod_path }}
+          go-build-target: ${{ inputs.go_build_target }}

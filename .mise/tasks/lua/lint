@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Lint Lua with selene (reads the repository's selene.toml)"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"github:Kampfkarren/selene"="0.32.0"}
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/require-tool"
+require_tool selene
+
+selene .
