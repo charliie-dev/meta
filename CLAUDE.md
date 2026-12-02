@@ -30,8 +30,8 @@ preset on Renovate's next evaluation, a plugin on the user's next
   sourced bash helpers, not tasks (`ci-isolate`, `fetch-config`, `go-env`,
   `go-mod`, `go-version`, `go-workspace`, `logs`, `py-env`, `quality-tools`,
   `require-tool`), plus the Python files `imp-check.py` (the Contract checker),
-  `imp-approvals.py` (the approval gate `imp:gate` runs) and `imp-receipt.py`
-  (`imp:covers`, `imp:run`, `imp:verify`).
+  `imp-approvals.py` (the approval gate `imp:gate` runs), `imp-receipt.py`
+  (`imp:covers`, `imp:run`, `imp:verify`) and `imp-weakens.py` (`imp:weakens`).
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner
   every consumer CI matrix calls), `go-release.yml`, `image-release.yml`,
   `sbom-source.yml`, `sbom-image.yml`, `codeql-reusable.yml`,
@@ -52,8 +52,9 @@ preset on Renovate's next evaluation, a plugin on the user's next
 - `.github/scripts/github-actions-scanner.sh` — the wrapper `ci.yml`'s scanner
   job execs.
 - `.github/tests/` — regression suites (`test_*.py`); `.github/tests/imp/` holds
-  the checker, gate and receipt suites for `lib/imp-check.py`,
-  `lib/imp-approvals.py`, `lib/imp-receipt.py` and `imp:gate`.
+  the checker, gate, receipt and weakening suites for `lib/imp-check.py`,
+  `lib/imp-approvals.py`, `lib/imp-receipt.py`, `lib/imp-weakens.py` and
+  `imp:gate`.
 - `configs/` — `eslint.config.js`, `.prettierrc.json`, `.prettierignore`,
   `.oxfmtrc.json`, and `renovate.json` (the consumer-side stub that extends the
   preset).
@@ -195,6 +196,13 @@ before changing any of these; the mechanism is in the code, the history in git.
   commands and those digests are unchanged. Receipts record a run, they do not
   prove one: the agent hooks that read them are reminders. →
   `.mise/tasks/lib/imp-receipt.py`.
+- `imp:weakens <path> <new_file>` says whether a proposed Contract or
+  `.imp.toml` change loosens it (a test or covers glob removed, id changed,
+  owner added, approvals lowered, a `[[tests]]` entry changed, a
+  `phase.ignore` pattern added, or new content that does not parse); exit 1
+  lists the reasons. home-manager's `imp-permit-gate` hook denies such an edit
+  without a permit the user issues, so the loosening rules live here only. →
+  `.mise/tasks/lib/imp-weakens.py`.
 - `imp:gate` requires a clean tree whose HEAD is the pull request head (the
   checker reads the working tree), and takes the required approvals as the
   larger of the base branch's `.imp.toml` `approvals` and its `pull_request`
@@ -401,8 +409,8 @@ before changing any of these; the mechanism is in the code, the history in git.
   Regression suites live under `.github/tests/` (commands under "Commands"); a
   change to the semgrep suppression filter in `security-sarif.yml` must run
   `test_semgrep_suppression.py`, and a change to `lib/imp-check.py`,
-  `lib/imp-approvals.py`, `lib/imp-receipt.py` or the `imp:*` atoms the
-  `.github/tests/imp/` suites.
+  `lib/imp-approvals.py`, `lib/imp-receipt.py`, `lib/imp-weakens.py` or the
+  `imp:*` atoms the `.github/tests/imp/` suites.
 - New atom: `.mise/tasks/<category>/<name>`, first lines `#!/usr/bin/env bash`,
   `#MISE description=…`, `#MISE hide=true`, tools in `#MISE tools={…}` when
   the atom needs any (and `require_tool` from `lib/require-tool` for them), mode

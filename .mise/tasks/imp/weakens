@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#MISE description="Exit 1 with the reasons when a proposed change to a Contract or .imp.toml loosens it"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"aqua:astral-sh/uv"="0.13.1"}
+#USAGE arg "<path>" help="The Contract or .imp.toml being changed, relative to the repo root"
+#USAGE arg "<new_file>" help="File holding the proposed content"
+
+# Used by the imp-permit-gate agent hook before an edit to a Contract or .imp.toml.
+# Prints {"weakens": [reason, ...]}; exit 1 when the change loosens a requirement
+# (see lib/imp-weakens.py), 2 on a read error.
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/quality-tools"
+
+# shellcheck disable=SC2154
+exec uv run --quiet --no-project --python "$QUALITY_PYTHON" \
+  "$(dirname "$0")/../lib/imp-weakens.py" "${usage_path}" "${usage_new_file}"
