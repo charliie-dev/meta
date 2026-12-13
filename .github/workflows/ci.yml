@@ -355,7 +355,7 @@ jobs:
             ((entries += 1))
           done <"$index"
           ((entries > 0))
-          if find "$target" -type l -print -quit | grep -q .; then
+          if [[ -n "$(find "$target" -type l -print -quit)" ]]; then
             echo '::error::Grype target contains a worktree symlink'
             exit 1
           fi
