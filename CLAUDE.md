@@ -3,9 +3,8 @@
 The shared CI/CD repository of `charliie-dev`. There is no buildable code here,
 only what other repositories consume: mise task atoms (`.mise/tasks/`),
 reusable GitHub Actions workflows (`.github/workflows/`, called via
-`workflow_call`), shared tool configs fetched at atom runtime (`configs/`), the
-Renovate preset (`renovate-preset.json`), and a Claude Code plugin marketplace
-(`.claude-plugin/`, `plugins/`). Stack: bash atoms under mise · GitHub Actions
+`workflow_call`), shared tool configs fetched at atom runtime (`configs/`), and the
+Renovate preset (`renovate-preset.json`). Stack: bash atoms under mise · GitHub Actions
 YAML · Renovate JSON · Python stdlib helpers and tests.
 
 This file is an index, not a description. The code is the source of truth; each
@@ -16,9 +15,8 @@ tables and the consumer setup steps. Because this repository is upstream of its
 consumers, an entry here is a contract, and how a change reaches them depends on
 the contract: an atom on the consumer's next `mise run` after `meta:bump` or a
 cache expiry, a `configs/` file on the next atom run unless the consumer keeps a
-repo-local copy, a reusable workflow on its own callers' next run, the Renovate
-preset on Renovate's next evaluation, a plugin on the user's next
-`claude plugin` update.
+repo-local copy, a reusable workflow on its own callers' next run, and the Renovate
+preset on Renovate's next evaluation.
 
 ## Where things are
 
@@ -71,11 +69,6 @@ preset on Renovate's next evaluation, a plugin on the user's next
   Conventional Commits on commit-msg, `mise run all` on pre-push), installed
   once per developer with `hk install --global --mise`; nothing here runs in
   CI. → the README's "本機 git hooks" section.
-- `.claude-plugin/marketplace.json` — the plugin marketplace manifest; each
-  entry's `source` is `./plugins/<name>`, whose own manifest is
-  `plugins/<name>/.claude-plugin/plugin.json`. Each plugin's `README.md` holds
-  its usage; `plugins/copilot-tools/README.md` also holds how to run its bats
-  suite.
 - `docs/design-notes/` — rationale moved out of this file.
 
 ## Commands
@@ -131,7 +124,6 @@ before changing any of these; the mechanism is in the code, the history in git.
   `100755`; `iac:shellcheck` enumerates them from the git index and fails
   closed on anything else (symlink, empty file, unexpected path). Python helpers
   get the same index checks and are only left out of the ShellCheck input.
-  Plugin scripts under `plugins/` are outside its scope.
   → `.mise/tasks/iac/shellcheck`.
 - The definition checks `mise:validate`, `iac:shellcheck` and `iac:zizmor`
   source `lib/ci-isolate` first: it points `GIT_CONFIG_GLOBAL` at an empty
@@ -375,18 +367,6 @@ before changing any of these; the mechanism is in the code, the history in git.
   (`only-fixed: true`, `severity-cutoff: high`) and fails on any cleanup
   failure; Medium and unfixed findings are outside its policy. → the
   `grype-path` job in `ci.yml`.
-
-**Plugin marketplace**
-
-- A plugin's `version` lives in two places, its
-  `plugins/<name>/.claude-plugin/plugin.json` and its entry in
-  `.claude-plugin/marketplace.json`; bump both in the same commit. The
-  marketplace `name` is the suffix of every install command
-  (`claude plugin install <plugin>@<marketplace name>`) and the plugin READMEs
-  quote it, so a rename changes how every user installs and updates.
-- A plugin is self-contained under `plugins/<name>/`: its scripts, agents,
-  hooks and tests stay inside it, because an installed plugin sees only its own
-  directory (`${CLAUDE_PLUGIN_ROOT}`). → each plugin's `README.md`.
 
 ## Gotchas the code does not show
 
