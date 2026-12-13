@@ -355,7 +355,7 @@ jobs:
             ((entries += 1))
           done <"$index"
           ((entries > 0))
-          if find "$target" -type l -print -quit | grep -q .; then
+          if [[ -n "$(find "$target" -type l -print -quit)" ]]; then
             echo '::error::Grype target contains a worktree symlink'
             exit 1
           fi
@@ -550,8 +550,9 @@ jobs:
           rm -rf -- "$mise_root"
           [[ ! -e "$mise_root" && ! -L "$mise_root" ]]
 
-  # The imp Contract checker and the pr-token-usage plugin script are stdlib
-  # Python; their suites need only the runner's python3 (tomllib) and git.
+  # The imp Contract checker is stdlib Python; its suite needs only the
+  # runner's python3 (tomllib) and git. The job keeps its id and name so a
+  # required status check on it still matches.
   imp-and-plugin-tests:
     name: imp and Plugin Tests
     runs-on: ubuntu-latest
@@ -565,5 +566,3 @@ jobs:
           persist-credentials: false
       - name: Test the imp checker, approvals helper and imp atoms
         run: python3 -B -m unittest discover -s .github/tests/imp -p 'test_*.py' -v
-      - name: Test pr-token-usage
-        run: python3 -B -m unittest discover -s plugins/pr-token-usage/skills/pr-token-usage/scripts/tests -p 'test_*.py' -v

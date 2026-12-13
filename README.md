@@ -1,6 +1,6 @@
 # meta
 
-charliie-dev 的共用 CI/CD 基礎設施：共用 mise tasks、reusable GitHub Actions workflows、共用設定檔、Renovate preset，以及一個 Claude Code plugin marketplace。本 repo 沒有可建置的程式碼。授權見 `LICENSE`（MIT）。
+charliie-dev 的共用 CI/CD 基礎設施：共用 mise tasks、reusable GitHub Actions workflows、共用設定檔，以及 Renovate preset。本 repo 沒有可建置的程式碼。授權見 `LICENSE`（MIT）。
 
 ## 內容總覽
 
@@ -10,7 +10,6 @@ charliie-dev 的共用 CI/CD 基礎設施：共用 mise tasks、reusable GitHub 
 | `.github/workflows/`         | Reusable workflows（`mise-task.yml` 為核心）與本 repo 自己的 CI                                                                              |
 | `configs/`                   | atom 執行時抓取的共用設定檔（`eslint.config.js`、`.prettierrc.json`、`.prettierignore`、`.oxfmtrc.json`），以及 consumer 端的 `renovate.json` 範例 |
 | `renovate-preset.json`       | Renovate preset，consumer 的 `renovate.json` 以 `extends` 引用；`renovate-gomod-tidy.json` 由它引入                                           |
-| `.claude-plugin/`、`plugins/` | Claude Code plugin marketplace（見「Claude Code plugins」）                                                                                  |
 | `hk.pkl`                     | 本機 git hooks（見「本機 git hooks（hk）」）                                                                                                 |
 
 ## Consumer 設置
@@ -369,26 +368,6 @@ go／python／node toolchain 各有 lockstep 群組，讓 `mise.toml`、版本�
 gomod 更新後的 `go mod tidy` 放在獨立 preset `renovate-gomod-tidy.json`，由 `renovate-preset.json` 的 `extends` 引入。`postUpdateOptions` 是可合併的陣列，consumer 的 packageRule 只能追加、拿不掉 `gomodTidy`；`go.mod` 沒有 Go package 的 consumer（Hugo module）要在自家 `renovate.json` 加 `"ignorePresets": ["github>charliie-dev/meta:renovate-gomod-tidy"]`，否則 tidy 看不到 Hugo 的 import，會刪掉主題的 require 與 `go.sum` 紀錄。
 
 只存在於本 repo 的釘版（workflow 內以 `go install …@vX` 釘版的工具、gosec 的 `github:securego/gosec` pin（帶 `v` 前綴，preset 的 task-header manager 不比對）、各 workflow 的 `jdx/mise-action` `version:`、`node-dependency-submission.yml` 的 `nub_version`／`node_version` 預設值、ShellCheck、Zizmor、Grype 等）由本 repo 自己的 `renovate.json` 的 custom managers 追蹤。其 package rules 將 Zizmor action＋CLI 與 Anchore action＋Grype 各自分組且禁止 automerge。Snyk Labs scanner commit 刻意沒有 manager。
-
----
-
-## Claude Code plugins
-
-本 repo 同時是 Claude Code plugin marketplace，清單在 `.claude-plugin/marketplace.json`（marketplace 名稱 `charliie-dev-meta`），plugin 放在 `plugins/`：
-
-| Plugin           | 內容                                                                                                                                         |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `copilot-tools`  | `/copilot-tools:review-loop`：以 subagent 觀察 ruleset 觸發的 Copilot 與 GitHub Advanced Security review，逐則驗證 finding，push 前對修正做對抗驗證 |
-| `pr-token-usage` | 把 PR head branch 的 Claude Code token 用量整理成 PR 留言，先預覽，使用者明確同意後才貼出                                                       |
-
-安裝：
-
-```sh
-claude plugin marketplace add charliie-dev/meta
-claude plugin install <plugin>@charliie-dev-meta
-```
-
-用法見各 plugin 的 `README.md`。
 
 ---
 
