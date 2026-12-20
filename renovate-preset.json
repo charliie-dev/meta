@@ -429,19 +429,26 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "Bump callers' charliie-dev/meta reusable workflow pins (`uses: charliie-dev/meta/.github/workflows/<file>.yml@<sha> # main`). A branch comment sends the ref to the github-digest datasource, which may carry no release timestamp; under the default timestamp-required behaviour the preset's minimumReleaseAge would hold every bump forever, so timestamp-optional lets an untimestamped one through while a dated one still waits. A caller's pull_request CI does not run the reusable workflow it calls, so these never automerge. Last rule so it overrides the groups and automerge rules above.",
+      "description": "Bump callers' charliie-dev/meta reusable workflow pins (`uses: charliie-dev/meta/.github/workflows/<file>.yml@<sha> # main`) as soon as meta's main moves, and automerge them. These are our own workflows, already reviewed when they landed on meta, so they skip the release-age wait (the opengrep policy exempts exactly this datasource and package) and the Monday schedule; Renovate still waits for the PR's status checks before merging. A branch comment sends the ref to the github-digest datasource. Last rule so it overrides the groups and automerge rules above.",
+      "matchDatasources": [
+        "github-digest"
+      ],
+      "matchPackageNames": [
+        "charliie-dev/meta"
+      ],
       "matchManagers": [
         "github-actions"
       ],
       "matchDepTypes": [
         "workflow"
       ],
-      "matchPackageNames": [
-        "charliie-dev/meta"
-      ],
       "groupName": "meta reusable workflows",
-      "minimumReleaseAgeBehaviour": "timestamp-optional",
-      "automerge": false
+      "minimumReleaseAge": null,
+      "schedule": [
+        "at any time"
+      ],
+      "automerge": true,
+      "automergeType": "pr"
     }
   ]
 }

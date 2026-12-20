@@ -2,7 +2,7 @@ rules:
   - id: meta-renovate-minimum-release-age
     languages: [json]
     severity: ERROR
-    message: Renovate minimumReleaseAge must be at least 3 days; disabled waits are not allowed except null in a package rule scoped to exactly the docker datasource. Use an integer number of days.
+    message: Renovate minimumReleaseAge must be at least 3 days; disabled waits are not allowed except null in a package rule scoped to exactly the docker datasource, or to exactly the github-digest datasource and the charliie-dev/meta package. Use an integer number of days.
     paths:
       include:
         - '**/renovate.json'
@@ -22,13 +22,21 @@ rules:
       # update-type block), and one in a packageRules array that an object holds when that
       # object is the value of a key or an array element. The exemption thus reaches only an
       # entry of the root packageRules array.
+      # A second exemption, shaped the same way, covers the charliie-dev/meta reusable workflow
+      # pins: our own workflows, bumped with no wait on purpose. The entry must name exactly the
+      # github-digest datasource and exactly the charliie-dev/meta package.
       - patterns:
           - pattern: '"minimumReleaseAge": null'
           - pattern-not-inside: '{ ..., "matchDatasources": ["docker"], ..., "minimumReleaseAge": null, ... }'
+          - pattern-not-inside: '{ ..., "matchDatasources": ["github-digest"], ..., "matchPackageNames": ["charliie-dev/meta"], ..., "minimumReleaseAge": null, ... }'
       - patterns:
           - pattern: '"minimumReleaseAge": null'
           - pattern-inside: '{ ..., "matchDatasources": ["docker"], ..., "minimumReleaseAge": null, ... }'
           - pattern-not-inside: '"packageRules": [..., { ..., "matchDatasources": ["docker"], ..., "minimumReleaseAge": null, ... }, ...]'
+      - patterns:
+          - pattern: '"minimumReleaseAge": null'
+          - pattern-inside: '{ ..., "matchDatasources": ["github-digest"], ..., "matchPackageNames": ["charliie-dev/meta"], ..., "minimumReleaseAge": null, ... }'
+          - pattern-not-inside: '"packageRules": [..., { ..., "matchDatasources": ["github-digest"], ..., "matchPackageNames": ["charliie-dev/meta"], ..., "minimumReleaseAge": null, ... }, ...]'
       - patterns:
           - pattern: '"minimumReleaseAge": null'
           - pattern-inside: '"$KEY": { ..., "minimumReleaseAge": null, ... }'
