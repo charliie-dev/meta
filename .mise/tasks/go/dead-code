@@ -3,7 +3,7 @@
 #MISE hide=true
 #MISE raw=true
 #MISE depends=["go:install"]
-#MISE tools={"go:golang.org/x/tools/cmd/deadcode"="v0.52.0"}
+#MISE tools={"go:golang.org/x/tools/cmd/deadcode"="v0.54.0"}
 #USAGE arg "[entry]" help="Entry package(s) (default: ./... — roots at every main package, commonly cmd/*)"
 #USAGE flag "--filter <regex>" help="Only report functions matching regex"
 #USAGE flag "--whole-program" help="Also analyze test code (compiles files tagged with GO_TEST_TAGS [default: test] and roots tests via -test)"
