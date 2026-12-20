@@ -1,0 +1,157 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: mise-audit
+
+# Reusable workflow: audit the tool versions a repository's mise config asks
+# for (`mise audit --no-global`) against OSV.dev.
+#
+# A public repository uploads the SARIF log to code scanning, where each finding
+# becomes an alert on the mise.toml line that asks for the tool, and the run
+# stays green. A private repository without GitHub Advanced Security has no code
+# scanning, so it sets upload_sarif: false: the findings go to the job summary
+# and fail the job instead, which is the only signal it would get. Either way a
+# job also fails when the audit itself cannot run.
+#
+# Usage in a caller's `.github/workflows/mise-audit.yml`:
+#   permissions: {}
+#   jobs:
+#     audit:
+#       # security-events is checked when the run starts, even when the upload
+#       # job is skipped (upload_sarif: false), so every caller grants it.
+#       permissions:
+#         contents: read
+#         security-events: write
+#       uses: charliie-dev/meta/.github/workflows/mise-audit.yml@<sha> # main
+#       with:
+#         upload_sarif: true
+on:
+  workflow_call:
+    inputs:
+      upload_sarif:
+        description: "Upload findings to code scanning (needs code scanning); false puts them in the job summary and fails the job"
+        required: false
+        type: boolean
+        default: true
+      mise_version:
+        description: "mise release to audit with; `mise audit --format sarif` needs 2026.12.13 or later"
+        required: false
+        type: string
+        default: "2026.12.13"
+      disable_tools:
+        description: "Comma-separated tools to leave out (MISE_DISABLE_TOOLS)"
+        required: false
+        type: string
+        default: ""
+      timeout_minutes:
+        description: "Audit job timeout in minutes"
+        required: false
+        type: number
+        default: 15
+
+permissions: {}
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The audit only reads versions from the config, so nothing is installed.
+      - name: Install mise
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: ${{ inputs.mise_version }}
+          install: false
+          cache: false
+
+      - name: Audit mise config
+        id: audit
+        env:
+          MISE_DISABLE_TOOLS: ${{ inputs.disable_tools }}
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+          # Without a token mise resolves github:/aqua: versions anonymously and runs
+          # into the 60-requests-per-hour limit, leaving those tools unchecked.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          status=0
+          mise audit --no-global --format sarif >mise-audit.sarif || status=$?
+          # Exit 1 means findings; any other failure means the audit did not run.
+          if [ "$status" -gt 1 ]; then
+            echo "::error::mise audit failed with exit $status"
+            exit "$status"
+          fi
+          if ! jq -e '.runs | length > 0' mise-audit.sarif >/dev/null 2>&1; then
+            echo "::error::mise audit wrote no SARIF log"
+            exit 1
+          fi
+          count="$(jq '[.runs[].results[]] | length' mise-audit.sarif)"
+          # Exit 1 with no result is an error that happened to exit 1.
+          if [ "$status" -eq 1 ] && [ "$count" -eq 0 ]; then
+            echo "::error::mise audit exited 1 without any finding"
+            exit 1
+          fi
+          echo "findings=$count" >>"$GITHUB_OUTPUT"
+          {
+            echo "## mise audit: $count finding(s)"
+            if [ "$count" -gt 0 ]; then
+              echo
+              echo "| Advisory | Location | Summary |"
+              echo "| --- | --- | --- |"
+              jq -r '.runs[].results[]
+                | [.ruleId,
+                   ((.locations[0].physicalLocation.artifactLocation.uri // "-")
+                     + ":" + ((.locations[0].physicalLocation.region.startLine // 0) | tostring)),
+                   (.message.text | gsub("[|\n]"; " "))]
+                | "| " + join(" | ") + " |"' mise-audit.sarif
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Keep SARIF for the upload job
+        if: inputs.upload_sarif
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mise-audit-sarif
+          path: mise-audit.sarif
+          retention-days: 7
+
+      - name: Fail on findings without code scanning
+        if: ${{ !inputs.upload_sarif && steps.audit.outputs.findings != '0' }}
+        env:
+          FINDINGS: ${{ steps.audit.outputs.findings }}
+        run: |
+          echo "::error::mise audit found $FINDINGS advisory(ies); see the job summary"
+          exit 1
+
+  upload:
+    needs: audit
+    if: inputs.upload_sarif
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch SARIF
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mise-audit-sarif
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: mise-audit.sarif
+          category: mise-audit
