@@ -32,6 +32,11 @@ on:
         required: false
         type: string
         default: ""
+      timeout_minutes:
+        description: "Job timeout in minutes (default 60); raise it for a slower workload"
+        required: false
+        type: number
+        default: 60
       runs_on:
         description: 'Runner as JSON (e.g., ''"ubuntu-latest"'' or ''"macos-15"'')'
         required: false
@@ -56,6 +61,7 @@ jobs:
     name: ${{ inputs.name != '' && inputs.name || inputs.task }}
     if: ${{ !inputs.pull_request_only || github.event_name == 'pull_request' }}
     runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     defaults:
       run:
         # Every run block uses Bash syntax, and runs_on may select a Windows runner.

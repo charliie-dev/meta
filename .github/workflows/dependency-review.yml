@@ -52,8 +52,6 @@ on:
 
 permissions:
   contents: read
-  # required so dependency-review-action can post / update its summary comment
-  pull-requests: write
 
 jobs:
   dependency-review:
@@ -61,8 +59,10 @@ jobs:
     # and this workflow has no OS-specific needs, so there is no configurable
     # runner input (a configurable runner was a footgun in security-sarif).
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
+      # required so dependency-review-action can post / update its summary comment
       pull-requests: write
     steps:
       - name: Checkout

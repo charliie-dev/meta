@@ -19,6 +19,11 @@ on:
         required: false
         type: string
         default: "false"
+      timeout_minutes:
+        description: "Job timeout in minutes (default 60); raise it for a slower workload"
+        required: false
+        type: number
+        default: 60
       runs_on:
         description: 'Runner as JSON (e.g., ''"ubuntu-latest"'' or ''"ubuntu-24.04"''). Defaults to the standard GitHub-hosted runner.'
         required: false
@@ -29,6 +34,7 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     permissions:
       security-events: write
       packages: read

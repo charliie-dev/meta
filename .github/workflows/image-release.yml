@@ -19,6 +19,11 @@ on:
           only to skip emulated arm64. In prebuilt=true mode it is always
           honored (the RUN-free runtime needs no QEMU, so multi-arch is free even
           on snapshot). See the "Resolve build platforms" step.
+      timeout_minutes:
+        description: "Job timeout in minutes (default 60); raise it for a slower workload"
+        required: false
+        type: number
+        default: 60
       runs_on:
         required: false
         type: string
@@ -197,6 +202,7 @@ env:
 jobs:
   build-and-push:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     outputs:
       digest: ${{ steps.build-and-push.outputs.digest }}
     permissions:

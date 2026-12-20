@@ -24,6 +24,11 @@ on:
         type: boolean
         default: false
         description: "Snapshot mode (skip release upload)"
+      timeout_minutes:
+        description: "Job timeout in minutes (default 30); raise it for a slower workload"
+        required: false
+        type: number
+        default: 30
       runs_on:
         required: false
         type: string
@@ -36,6 +41,7 @@ env:
 jobs:
   sbom-source:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     permissions:
       actions: read
       contents: write

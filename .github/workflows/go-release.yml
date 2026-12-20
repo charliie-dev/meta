@@ -69,6 +69,11 @@ on:
         type: string
         default: ""
         description: "Git ref to checkout (defaults to event ref)"
+      timeout_minutes:
+        description: "Job timeout in minutes (default 60); raise it for a slower workload"
+        required: false
+        type: number
+        default: 60
       runs_on:
         required: false
         type: string
@@ -101,6 +106,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.matrix.outputs.result }}
       version: ${{ steps.version.outputs.version }}
@@ -139,6 +145,7 @@ jobs:
           RUNS_ON_WINDOWS: ${{ inputs.runs_on_windows }}
           CGO_ENABLED: ${{ inputs.cgo_enabled && '1' || '0' }}
         run: |
+          set -o pipefail
           MATRIX=$(echo "$PLATFORMS" | tr ',' '\n' | jq -R \
             --argjson linux_runner "$RUNS_ON_LINUX" \
             --argjson darwin_runner "$RUNS_ON_DARWIN" \
@@ -163,6 +170,7 @@ jobs:
   build:
     needs: prepare
     runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     defaults:
       run:
         shell: bash
@@ -344,6 +352,7 @@ jobs:
     needs: [prepare, build]
     if: ${{ !inputs.snapshot }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       # attestations + id-token: write are required for

@@ -42,6 +42,7 @@ jobs:
   scorecard:
     # Pinned to ubuntu-latest: scorecard-action is a Linux/Docker-based action.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       # checkout uses GITHUB_TOKEN; SARIF upload writes code-scanning results.
       contents: read

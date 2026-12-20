@@ -15,13 +15,19 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # "-caller" keeps this group apart from the called workflow's, whose
+  # github.workflow is this caller's name too.
+  group: ${{ github.workflow }}-caller-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   scorecard:
     permissions:
       security-events: write
       contents: read
       actions: read
-    uses: charliie-dev/meta/.github/workflows/scorecard.yml@main
+    uses: ./.github/workflows/scorecard.yml
     with:
       publish: false
     secrets:

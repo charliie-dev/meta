@@ -63,6 +63,11 @@ on:
         type: boolean
         default: true
         description: "Run the semgrep SAST scan"
+      timeout_minutes:
+        description: "Job timeout in minutes (default 60); raise it for a slower workload"
+        required: false
+        type: number
+        default: 60
       runs_on:
         description: 'Runner as JSON (e.g., ''"ubuntu-latest"'' or ''"ubuntu-24.04"''). Defaults to the standard GitHub-hosted runner. Must stay Linux (Docker-based actions).'
         required: false
@@ -79,6 +84,7 @@ jobs:
     # portable to Windows/macOS. Defaults to '"ubuntu-latest"'; callers may pass
     # another Linux runner label such as '"ubuntu-24.04"'.
     runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     permissions:
       contents: read
       # required by github/codeql-action/upload-sarif to write code-scanning results
