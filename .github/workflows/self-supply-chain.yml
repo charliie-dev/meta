@@ -5,6 +5,7 @@ name: self-supply-chain
 # publish_results: false), so its code scanning goes through the same SARIF
 # posture-noise filter as every other repo. No public OpenSSF API publish.
 # No dependency-submission: meta has no compiled-language manifests (config only).
+# It also runs its own mise-audit.yml on the tools mise.toml pins.
 on:
   push:
     branches: [main, dev]
@@ -33,3 +34,9 @@ jobs:
     secrets:
       # Optional; absent, Scorecard runs on github.token without Branch-Protection.
       scorecard_token: ${{ secrets.SCORECARD_TOKEN }}
+
+  mise-audit:
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/mise-audit.yml
