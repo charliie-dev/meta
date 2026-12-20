@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: self-renovate
+
+# meta runs its own Renovate reusable (renovate.yml) for the public
+# repositories only: this repository is public, so its run log is too. A
+# private repository calls renovate.yml from itself instead, which keeps its
+# dependency list in a private log. The Renovate GitHub App must be installed
+# on every repository listed below.
+on:
+  schedule:
+    # 18:47 UTC = 02:47 Asia/Taipei, half an hour after home-lab's own run.
+    - cron: "47 18 * * *"
+  workflow_dispatch:
+    inputs:
+      dryRun:
+        description: "Log what would change without creating branches or pull requests"
+        required: false
+        default: false
+        type: boolean
+      logLevel:
+        description: "Renovate log level"
+        required: false
+        default: "info"
+        type: choice
+        options: [info, debug]
+
+permissions: {}
+
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    permissions: {}
+    uses: ./.github/workflows/renovate.yml
+    with:
+      repositories: "meta,dot.nix,nvimdots.lua,blog"
+      app-client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
+      dry-run: ${{ inputs.dryRun || false }}
+      log-level: ${{ inputs.logLevel || 'info' }}
+    secrets:
+      app-private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
