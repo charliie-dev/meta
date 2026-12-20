@@ -3,7 +3,7 @@
 #MISE hide=true
 #MISE raw=true
 #MISE depends=["go:install"]
-#MISE tools={"go:golang.org/x/vuln/cmd/govulncheck"="v1.9.0"}
+#MISE tools={"go:golang.org/x/vuln/cmd/govulncheck"="v1.11.0"}
 
 # shellcheck disable=SC1091
 source "$(dirname "$0")/../lib/require-tool"
