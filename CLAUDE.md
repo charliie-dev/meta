@@ -334,7 +334,7 @@ before changing any of these; the mechanism is in the code, the history in git.
 
 - The preset leaves `github-actions` unpinned by digest on purpose so the
   mutable `charliie-dev/meta/...@main` reusables keep working; Dockerfile and
-  compose images do get `pinDigests`. Its `minimumReleaseAge` is 7 days, and
+  compose images do get `pinDigests`. Its `minimumReleaseAge` is 3 days, and
   `.opengrep/renovate.yml` (run by `ci:meta-semgrep`) fails a Renovate config
   that waits fewer than three days. → the `description` fields of those
   `packageRules` in `renovate-preset.json`.

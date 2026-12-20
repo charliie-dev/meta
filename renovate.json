@@ -30,7 +30,7 @@
         "zizmorcore/zizmor"
       ],
       "automerge": false,
-      "minimumReleaseAge": "7 days"
+      "minimumReleaseAge": "3 days"
     },
     {
       "description": "Review Anchore scan action and Grype together where they gate a workflow; the Grype pins in the mise atoms have their own rule below",
@@ -43,7 +43,7 @@
         ".github/workflows/**"
       ],
       "automerge": false,
-      "minimumReleaseAge": "7 days"
+      "minimumReleaseAge": "3 days"
     },
     {
       "description": "Keep synchronized mise pins in one update",
@@ -52,7 +52,7 @@
         "jdx/mise"
       ],
       "automerge": false,
-      "minimumReleaseAge": "7 days"
+      "minimumReleaseAge": "3 days"
     },
     {
       "description": "Scanner binaries: pinned for reproducibility and supply-chain review, refreshed on this rule's schedule with a short release-age buffer and automerged. Detection freshness comes from the databases and rule packs the scanners fetch at run time (trivy-db, grype-db, the opengrep registry); trufflehog's detectors ship in the binary, which is why this group runs more often than the preset's weekly default. opengrep and trufflehog reach this rule through the org preset's mise task-header manager, trivy through meta's own.",
