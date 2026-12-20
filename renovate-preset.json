@@ -317,12 +317,24 @@
       ]
     },
     {
-      "description": "Automerge patch updates",
+      "description": "Automerge non-major updates once the branch's status checks pass. ignoreTests stays false, so Renovate never merges a branch without passing checks; a repository whose CI does not run on the changed files gets a PR held for review. Renovate merges on a later run, not the one that opens the PR. Groups and toolchain lockstep rules below that set automerge false still win for their deps.",
       "matchUpdateTypes": [
-        "patch"
+        "minor",
+        "patch",
+        "pin",
+        "pinDigest",
+        "digest"
       ],
       "automerge": true,
       "automergeType": "pr"
+    },
+    {
+      "description": "A 0.x minor bump can break compatibility under SemVer, so it is reviewed like a major update.",
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "matchCurrentVersion": "/^v?0\\./",
+      "automerge": false
     },
     {
       "description": "Collapse the Go toolchain's separate per-manager update PRs into one. go.mod's `toolchain` directive (gomod, depType toolchain), go.work's `toolchain` line (custom.regex), mise.toml (mise), the dhi.io/golang or golang builder image (dockerfile), setup-go's go-version (github-actions) and marked workflow go_version inputs (custom.regex) all track the same Go version but live in different manager groups, so they would otherwise open and merge as independent PRs (a mise bump landing while go.mod and the image lag). matchManagers scopes this to exactly those managers, so an unrelated dep named `go` in another ecosystem (e.g. an npm package) is not swept in — and its update policy is left untouched. dependencyDashboardApproval is off so the combined bump opens directly (overriding the gomod dashboard-only rule above for these deps); automerge is off so a human reviews the single PR. Note: groupName batches whatever updates are available in a given run — it does not wait for every member nor force identical versions across datasources, so this narrows the drift window rather than guaranteeing lockstep; the ci:toolchain-pins atom is the gate. go.mod's `go` directive is the module's minimum language version: it must stay below `toolchain` (the go command drops a toolchain line equal to it) and may lag it after a toolchain bump, so the preset leaves it to Renovate's default of not bumping it and ci:toolchain-pins does not compare it. Placed after the per-manager groups above to override them. mise reports a `\"core:<tool>\"` key as depName core:<tool>, hence that alias.",
@@ -415,6 +427,21 @@
         "dhi.io/**"
       ],
       "minimumReleaseAge": null
+    },
+    {
+      "description": "Bump callers' charliie-dev/meta reusable workflow pins (`uses: charliie-dev/meta/.github/workflows/<file>.yml@<sha> # main`). A branch comment sends the ref to the github-digest datasource, which may carry no release timestamp; under the default timestamp-required behaviour the preset's minimumReleaseAge would hold every bump forever, so timestamp-optional lets an untimestamped one through while a dated one still waits. A caller's pull_request CI does not run the reusable workflow it calls, so these never automerge. Last rule so it overrides the groups and automerge rules above.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "workflow"
+      ],
+      "matchPackageNames": [
+        "charliie-dev/meta"
+      ],
+      "groupName": "meta reusable workflows",
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "automerge": false
     }
   ]
 }

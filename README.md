@@ -355,7 +355,7 @@ atom 中斷時抓下來的設定檔可能殘留，下一次會被當成 repo-loc
 
 ## Renovate
 
-`renovate-preset.json`（timezone `Asia/Taipei`、`schedule:earlyMondays`、`minimumReleaseAge` 7 天）以 native managers（`github-actions`、`gomod`、`dockerfile`、`mise` 等）為主，另加 regex customManagers 處理 native manager 辨識不到的釘版（清單以 `renovate-preset.json` 為準）：
+`renovate-preset.json`（timezone `Asia/Taipei`、`schedule:earlyMondays`、`minimumReleaseAge` 3 天；minor／patch／pin／digest 在 status checks 通過後由 Renovate automerge，0.x 的 minor 與 major 一律人工審；caller 釘 `charliie-dev/meta` reusable workflow 的 `@<sha> # main` 由「meta reusable workflows」群組開 PR 升版、不 automerge）以 native managers（`github-actions`、`gomod`、`dockerfile`、`mise` 等）為主，另加 regex customManagers 處理 native manager 辨識不到的釘版（清單以 `renovate-preset.json` 為準）：
 
 - `air-verse/air`：dev compose（`compose.ya?ml`／`deploy/compose.*.ya?ml`）內的 `go install github.com/air-verse/air@vX`
 - `.mise/tasks/*` header 內的 `"aqua:<pkg>"="<ver>"`／`"github:<pkg>"="<ver>"`（只配對數字開頭的版本，`="latest"` 不動）

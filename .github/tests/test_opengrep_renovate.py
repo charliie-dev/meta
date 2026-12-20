@@ -80,7 +80,7 @@ class OpenGrepRenovateTests(unittest.TestCase):
         config = json.loads((ROOT / "renovate.json").read_text())
         preset = json.loads((ROOT / "renovate-preset.json").read_text())
         self.assertEqual(config["extends"], [PRESET])
-        self.assertEqual(preset["minimumReleaseAge"], "7 days")
+        self.assertEqual(preset["minimumReleaseAge"], "3 days")
         inherited = [r for r in config["packageRules"] if "minimumReleaseAge" not in r]
         self.assertEqual(
             {r["groupName"] for r in inherited},
