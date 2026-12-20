@@ -213,6 +213,53 @@ class OpenGrepRenovateTests(unittest.TestCase):
                     {"minimumReleaseAge": "7 days", **extra},
                     (AGE,),
                 )
+            meta_null = {
+                "matchDatasources": ["github-digest"],
+                "matchPackageNames": ["charliie-dev/meta"],
+                "minimumReleaseAge": None,
+            }
+            for index, rule in enumerate(
+                (meta_null, dict(reversed(list(meta_null.items()))))
+            ):
+                add(
+                    f"meta-digest-null-{index}/renovate.json",
+                    {"minimumReleaseAge": "7 days", "packageRules": [rule]},
+                )
+            for index, rule in enumerate(
+                (
+                    {"matchDatasources": ["github-digest"], "minimumReleaseAge": None},
+                    {"matchPackageNames": ["charliie-dev/meta"], "minimumReleaseAge": None},
+                    {**meta_null, "matchPackageNames": ["charliie-dev/meta", "*"]},
+                    {**meta_null, "matchPackageNames": ["charliie-dev/other"]},
+                    {**meta_null, "matchDatasources": ["github-digest", "npm"]},
+                    {**meta_null, "minimumReleaseAge": "1 day"},
+                    {**meta_null, "patch": {"minimumReleaseAge": None}},
+                    {"matchDatasources": ["npm"], "major": meta_null},
+                )
+            ):
+                add(
+                    f"bad-meta-digest-exemption-{index}/renovate.json",
+                    {"minimumReleaseAge": "7 days", "packageRules": [rule]},
+                    (AGE,),
+                )
+            for index, extra in enumerate(
+                (
+                    {"hostRules": [meta_null]},
+                    {"packageRules": [[meta_null]]},
+                    {"npm": {"packageRules": [meta_null]}},
+                    {"packageRules": [{"packageRules": [meta_null]}]},
+                )
+            ):
+                add(
+                    f"bad-meta-digest-outside-packagerules-{index}/renovate.json",
+                    {"minimumReleaseAge": "7 days", **extra},
+                    (AGE,),
+                )
+            add(
+                "bad-meta-digest-exemption-root/renovate.json",
+                {**meta_null, "packageRules": [meta_null]},
+                (AGE,),
+            )
             add(
                 "bad-docker-exemption-root/renovate.json",
                 {**docker_null, "packageRules": [docker_null]},
