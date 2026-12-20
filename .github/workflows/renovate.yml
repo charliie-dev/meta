@@ -123,6 +123,10 @@ jobs:
           # success (seen in home-lab's renovate.yml).
           permission-statuses: write
           permission-checks: read
+          # vulnerabilityAlerts reads the repository's Dependabot alerts; without
+          # this Renovate warns "Cannot access vulnerability alerts" and opens no
+          # security pull request.
+          permission-vulnerability-alerts: read
 
       - name: Renovate
         uses: renovatebot/github-action@0f8f1d776438c9c3eac685549bef128e74fc332d # v48.0.2
