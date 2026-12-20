@@ -129,13 +129,19 @@ jobs:
           permission-vulnerability-alerts: read
 
       - name: Renovate
-        uses: renovatebot/github-action@0f8f1d776438c9c3eac685549bef128e74fc332d # v48.0.2
+        uses: renovatebot/github-action@cd01a7e29b5091242878d716318b19d554f7ee30 # v48.0.3
         with:
           token: ${{ steps.app-token.outputs.token }}
         env:
           # Repositories without a renovate.json are skipped, never onboarded.
           RENOVATE_ONBOARDING: "false"
           RENOVATE_REQUIRE_CONFIG: "required"
+          # Docker image release dates come from hub.docker.com's tags API, 100 tags
+          # a page, newest first. Anonymous requests get a 403 past page 10, and one
+          # failed page makes Renovate drop every timestamp, so minimumReleaseAge
+          # keeps the update pending for good (home-lab, 2026-10-12: traefik,
+          # postgres and ten more). The newest 1000 tags always hold the new version.
+          RENOVATE_DOCKER_MAX_PAGES: "10"
           # Commits through the GitHub API, so they are signed by the platform.
           RENOVATE_PLATFORM_COMMIT: "enabled"
           RENOVATE_SEMANTIC_COMMITS: "enabled"
@@ -150,4 +156,8 @@ jobs:
           done < <(find /tmp -maxdepth 4 -name '.git' -type d -path '*renovate*' 2>/dev/null || true)
           rm -rf /tmp/renovate /home/runner/.renovate 2>/dev/null || true
           git config --global --unset-all http.https://github.com/.extraheader 2>/dev/null || true
+          if [ -n "${GIT_CONFIG_GLOBAL:-}" ]; then
+            rm -f "$GIT_CONFIG_GLOBAL"
+            echo "GIT_CONFIG_GLOBAL=" >>"$GITHUB_ENV"
+          fi
           echo "Removed Renovate workspaces and leftover git credentials"
