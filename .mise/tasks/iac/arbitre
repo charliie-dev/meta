@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Lint GitHub Actions workflows and composite actions with arbitre"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"github:jdx/arbitre"="3.1.0", shellcheck="0.11.0"}
+
+# arbitre (jactionlint v3) replaces actionlint and also runs shellcheck on run:
+# scripts. .github/arbitre-baseline.json records the findings present when it
+# replaced actionlint; --baseline-check fails on a new finding and on a baseline
+# entry that no longer matches one, so the baseline only shrinks.
+set -euo pipefail
+arbitre --baseline-check

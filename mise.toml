@@ -48,13 +48,7 @@ opengrep scan --error --enable-nosem --no-rewrite-rule-ids --config "$pack_dir/c
 # and CI steps, so they are not duplicated here.
 [tasks.all]
 description = "Validation gate: task/workflow definitions + ci scans"
-depends = [
-  "mise:validate",
-  "iac:actionlint",
-  "iac:shellcheck",
-  "iac:zizmor",
-  "ci",
-]
+depends = ["mise:validate", "iac:arbitre", "iac:shellcheck", "iac:zizmor", "ci"]
 
 # ==============================================================================
 #  SBOM Tasks

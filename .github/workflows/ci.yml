@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "Actionlint", task: "iac:actionlint" }
+          - { name: "arbitre", task: "iac:arbitre" }
           - { name: "Mise Tasks", task: "mise:validate" }
           - { name: "ShellCheck", task: "iac:shellcheck" }
     uses: ./.github/workflows/mise-task.yml
