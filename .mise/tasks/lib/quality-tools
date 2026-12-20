@@ -8,8 +8,8 @@
 #
 # Callers declare uv in their own `#MISE tools=` header.
 
-QUALITY_CRAPPER_REF="c757ec79a6c15dc815238bbd9c2f4601eb54d3cc" # renovate: https://github.com/unclebob/crapper branch=master
-QUALITY_MUTATOR_REF="0136cf555797f1c9552388c40207eb2f13af9535" # renovate: https://github.com/unclebob/mutator branch=main
+QUALITY_CRAPPER_REF="fdd0c01387e4211c74b23c2cdd11c06d90883838" # renovate: https://github.com/unclebob/crapper branch=master
+QUALITY_MUTATOR_REF="264dc965fa79b60942018143e7e323b517635a69" # renovate: https://github.com/unclebob/mutator branch=main
 QUALITY_PYTHON="3.13"
 
 quality_crapper() {
