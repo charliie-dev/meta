@@ -84,7 +84,7 @@ preset on Renovate's next evaluation.
   the shared `ci:semgrep` atom keeps its consumer defaults. `iac:trivy` fails the
   gate on HIGH or CRITICAL misconfigurations and on a Trivy operational error
   (bad config, scan or DB failure); lower severities are not reported.
-- Single workflow file: `mise exec github:jdx/arbitre@3.1.0 -- arbitre --baseline <file>`; then `mise run all`
+- Single workflow file: `mise exec github:jdx/arbitre@3.1.0 -- arbitre <file>`; then `mise run all`
   before committing a workflow change.
 - Regression suites: `python3 -B -m unittest discover -s .github/tests -p 'test_*.py'`
   and `python3 -B -m unittest discover -s .github/tests/imp` (the imp suites
@@ -392,7 +392,7 @@ before changing any of these; the mechanism is in the code, the history in git.
 ## Testing and style
 
 - There is no build task. Validation is `mise run all`; run it (and
-  `mise exec github:jdx/arbitre@3.1.0 -- arbitre --baseline <file>` for a single
+  `mise exec github:jdx/arbitre@3.1.0 -- arbitre <file>` for a single
   workflow) before committing.
   Regression suites live under `.github/tests/` (commands under "Commands"); a
   change to the semgrep suppression filter in `security-sarif.yml` must run
