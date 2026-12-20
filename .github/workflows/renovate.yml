@@ -1,0 +1,149 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: renovate
+
+# Self-hosted Renovate as a reusable workflow. Each caller runs it from its own
+# repository, so the run log stays as visible as the caller: meta (public) runs
+# it for the public repositories through self-renovate.yml, and a private
+# repository calls it from itself so its dependency list never reaches a public
+# log. Renovate reads each repository's renovate.json, which extends
+# github>charliie-dev/meta:renovate-preset; a repository without one is skipped
+# (no onboarding pull request).
+#
+# Token: a GitHub App installation token minted per run, scoped to the
+# repositories named in `repositories` and to the permissions listed below. The
+# App must be installed on every one of them. GITHUB_TOKEN does nothing here: it
+# cannot push changes under .github/workflows/, so pinned actions would never
+# get a pull request.
+#
+# No actions/checkout: Renovate clones into its own workspace, and the last step
+# removes any credential it leaves behind even when the run fails.
+on:
+  workflow_call:
+    inputs:
+      repositories:
+        description: "Comma-separated names of the caller owner's repositories to process"
+        required: true
+        type: string
+      app-client-id:
+        description: "Client ID of the Renovate GitHub App"
+        required: true
+        type: string
+      dry-run:
+        description: "Log what would change without creating branches or pull requests"
+        required: false
+        default: false
+        type: boolean
+      log-level:
+        description: "Renovate log level (info or debug)"
+        required: false
+        default: "info"
+        type: string
+    secrets:
+      app-private-key:
+        description: "Private key of the Renovate GitHub App"
+        required: true
+      dockerhub-username:
+        description: "Optional read-only Docker Hub user, to avoid anonymous rate limits"
+        required: false
+      dockerhub-token:
+        description: "Optional read-only Docker Hub token for dockerhub-username"
+        required: false
+
+permissions: {}
+
+jobs:
+  renovate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions: {}
+    steps:
+      # Validates the repository names before they reach GITHUB_ENV, so a name
+      # cannot smuggle another variable in.
+      - name: Resolve repositories
+        env:
+          OWNER: ${{ github.repository_owner }}
+          REPOS: ${{ inputs.repositories }}
+          LEVEL: ${{ inputs.log-level }}
+        run: |
+          set -euo pipefail
+          case "$LEVEL" in info | debug) ;; *) echo "::error::log-level must be info or debug"; exit 1 ;; esac
+          list='[]'
+          IFS=',' read -ra names <<<"$REPOS"
+          for raw in "${names[@]}"; do
+            name="$(printf '%s' "$raw" | tr -d '[:space:]')"
+            [ -n "$name" ] || continue
+            if ! [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::invalid repository name: $name"
+              exit 1
+            fi
+            list="$(jq -c --arg r "$OWNER/$name" '. + [$r]' <<<"$list")"
+          done
+          [ "$list" != '[]' ] || { echo "::error::no repositories given"; exit 1; }
+          echo "RENOVATE_REPOSITORIES=$list" >>"$GITHUB_ENV"
+          echo "LOG_LEVEL=$LEVEL" >>"$GITHUB_ENV"
+
+      # dryRun takes extract, lookup or full; an empty value is invalid, so it is
+      # set only when asked for.
+      - name: Enable dry-run
+        if: inputs.dry-run
+        run: echo "RENOVATE_DRY_RUN=full" >>"$GITHUB_ENV"
+
+      - name: Configure Docker Hub credentials
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.dockerhub-username }}
+          DOCKERHUB_TOKEN: ${{ secrets.dockerhub-token }}
+        run: |
+          set -euo pipefail
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "::add-mask::$DOCKERHUB_TOKEN"
+            rules="$(jq -cn --arg u "$DOCKERHUB_USERNAME" --arg p "$DOCKERHUB_TOKEN" \
+              '[{matchHost: "docker.io", username: $u, password: $p}]')"
+            echo "RENOVATE_HOST_RULES=$rules" >>"$GITHUB_ENV"
+          fi
+
+      # The token lasts an hour; the action's post step revokes it when the job ends.
+      - name: Mint Renovate App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.repositories }}
+          # The App installation's permissions are the ceiling; narrow them again.
+          permission-contents: write
+          permission-pull-requests: write
+          # The Dependency Dashboard issue.
+          permission-issues: write
+          # Updates to the SHA-pinned actions in .github/workflows/.
+          permission-workflows: write
+          # minimumReleaseAge posts the renovate/stability-days status, and Renovate
+          # reads statuses and check runs before it opens a pull request. Either one
+          # missing ends the repository with a 403 that the run still reports as
+          # success (seen in home-lab's renovate.yml).
+          permission-statuses: write
+          permission-checks: read
+
+      - name: Renovate
+        uses: renovatebot/github-action@0f8f1d776438c9c3eac685549bef128e74fc332d # v48.0.2
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+        env:
+          # Repositories without a renovate.json are skipped, never onboarded.
+          RENOVATE_ONBOARDING: "false"
+          RENOVATE_REQUIRE_CONFIG: "required"
+          # Commits through the GitHub API, so they are signed by the platform.
+          RENOVATE_PLATFORM_COMMIT: "enabled"
+          RENOVATE_SEMANTIC_COMMITS: "enabled"
+
+      - name: Revoke leftover credentials
+        if: always()
+        run: |
+          set -u
+          # Best effort: an unreadable directory must not fail the cleanup.
+          while read -r d; do
+            git --git-dir="$d" config --unset-all http.https://github.com/.extraheader 2>/dev/null || true
+          done < <(find /tmp -maxdepth 4 -name '.git' -type d -path '*renovate*' 2>/dev/null || true)
+          rm -rf /tmp/renovate /home/runner/.renovate 2>/dev/null || true
+          git config --global --unset-all http.https://github.com/.extraheader 2>/dev/null || true
+          echo "Removed Renovate workspaces and leftover git credentials"
