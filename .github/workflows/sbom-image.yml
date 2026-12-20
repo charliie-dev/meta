@@ -51,6 +51,11 @@ on:
           write (for the attestation storage record) and (because the SBOM
           attestation is pushed to GHCR) packages: write. Set attest: false to
           skip it where the caller cannot grant those scopes.
+      timeout_minutes:
+        description: "Job timeout in minutes (default 30); raise it for a slower workload"
+        required: false
+        type: number
+        default: 30
       runs_on:
         required: false
         type: string
@@ -65,6 +70,7 @@ env:
 jobs:
   sbom-image:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     permissions:
       actions: read
       contents: write
