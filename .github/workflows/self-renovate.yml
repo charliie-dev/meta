@@ -35,7 +35,7 @@ jobs:
     permissions: {}
     uses: ./.github/workflows/renovate.yml
     with:
-      repositories: "meta,dot.nix,nvimdots.lua,blog,rotter,muster.nvim,kura,vencord-mcp,leaf.nvim,homebrew-tap"
+      repositories: "meta,dot.nix,nvimdots.lua,blog,rotter,muster.nvim"
       app-client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
       dry-run: ${{ inputs.dryRun || false }}
       log-level: ${{ inputs.logLevel || 'info' }}
