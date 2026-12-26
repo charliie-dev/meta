@@ -29,8 +29,8 @@ preset on Renovate's next evaluation.
   `go-mod`, `go-version`, `go-workspace`, `logs`, `py-env`, `quality-tools`,
   `registry-packs`, `require-tool`), plus the Python files `imp-check.py` (the Contract checker),
   `imp-approvals.py` (the approval gate `imp:gate` runs), `imp-receipt.py`
-  (`imp:covers`, `imp:run`, `imp:verify`), `imp-weakens.py` (`imp:weakens`) and
-  `imp-blast.py` (`imp:blast`).
+  (`imp:covers`, `imp:run`, `imp:verify`), `imp-weakens.py` (`imp:weakens`),
+  `imp-obligations.py` (`imp:obligations`) and `imp-blast.py` (`imp:blast`).
 - `.github/workflows/` — the reusable workflows: `mise-task.yml` (the runner
   every consumer CI matrix calls), `go-release.yml`, `image-release.yml`,
   `sbom-source.yml`, `sbom-image.yml`, `codeql-reusable.yml`,
@@ -51,9 +51,9 @@ preset on Renovate's next evaluation.
 - `.github/scripts/github-actions-scanner.sh` — the wrapper `ci.yml`'s scanner
   job execs.
 - `.github/tests/` — regression suites (`test_*.py`); `.github/tests/imp/` holds
-  the checker, gate, receipt, weakening and blast-radius suites for
+  the checker, gate, receipt, weakening, obligation and blast-radius suites for
   `lib/imp-check.py`, `lib/imp-approvals.py`, `lib/imp-receipt.py`,
-  `lib/imp-weakens.py`, `lib/imp-blast.py` and `imp:gate`.
+  `lib/imp-weakens.py`, `lib/imp-obligations.py`, `lib/imp-blast.py` and `imp:gate`.
 - `configs/` — `eslint.config.js`, `.prettierrc.json`, `.prettierignore`,
   `.oxfmtrc.json`, and `renovate.json` (the consumer-side stub that extends the
   preset).
@@ -196,6 +196,16 @@ before changing any of these; the mechanism is in the code, the history in git.
   lists the reasons. home-manager's `imp-permit-gate` hook denies such an edit
   without a permit the user issues, so the loosening rules live here only. →
   `.mise/tasks/lib/imp-weakens.py`.
+- `imp:obligations [--base <ref>]` prints what the branch removes from and adds to
+  the text under `docs/contract/`, because no other check reads the prose:
+  `imp:weakens` passes a Contract whose text asks for less. It judges nothing and
+  exits 0 with changes; a person reads the list before the merge. It compares
+  HEAD with the merge base, so an edit made outside the editor tools shows too.
+  It leaves out only how many blank lines follow each other, and must stay that
+  way: which line breaks have a meaning depends on all of Markdown. A ⏎ marks a
+  break that can matter; words that are both gone and new in a file moved or got
+  other line breaks. →
+  `.mise/tasks/lib/imp-obligations.py`.
 - `imp:blast <path>` lists, as JSON, the callers outside a Contract's covers
   that reach the top-level entities it covers, using sem (Ataraxy-Labs/sem,
   pinned in the atom). sem's graph leaves out dot directories, so covered files
