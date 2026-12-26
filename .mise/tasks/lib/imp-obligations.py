@@ -40,7 +40,8 @@ _BREAKS_RE = re.compile(r"```|~~~|\[\^|<(?:pre|script|style|textarea)\b|^[ >|:-]
                         r"|^[ >]*\|[ :]*-[ |:-]*\r?$", re.IGNORECASE | re.MULTILINE)
 _HEADING_RE = re.compile(r" {0,3}#{1,6}(\s|$)")
 _UNDERLINE_RE = re.compile(r" {0,3}(=+|-+)\s*$")
-_FENCE_RE = re.compile(r" *(```|~~~)")
+# The start of a code block, also as the first line of a list item.
+_FENCE_RE = re.compile(r"(?:(?:[-*+]|\d{1,9}[.)]) | )*(`{3,}(?!.*`)|~{3,})")
 
 
 class Block(NamedTuple):
@@ -87,15 +88,15 @@ def blocks(text: str, join: bool = True) -> list[Block]:
             if named:
                 parents[-1] = (parents[-1][0], out[-1].text.strip())
             continue
-        mark = _FENCE_RE.match(line)
-        if fence or mark:
-            if not fence:
-                fence = mark[1]
-            elif mark and mark[1] == fence:
+        if fence:
+            end = line.strip(_BLANK)
+            if len(end) >= len(fence) and not end.strip(fence[0]):
                 fence = ""
             out.append(Block((line,), gap, (*heading, *(name for _, name in parents))))
             gap = False
             continue
+        mark = _FENCE_RE.match(line)
+        fence = mark[1] if mark else ""
         while parents and parents[-1][0] >= indent:
             parents.pop()
         item = _ITEM_RE.match(line)

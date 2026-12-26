@@ -265,6 +265,10 @@ class ObligationsTest(unittest.TestCase):
         for before, heading in {
             "## A\n\n```sh\n# no heading\n```\n\n": "## A",
             "## A\n\n~~~\n```\n# no heading\n~~~\n\n": "## A",
+            "## A\n\n````md\n```\n# no heading\n````\n\n": "## A",
+            "## A\n\n```\n```md\n# no heading\n`````\n\n": "## A",
+            "## A\n\n- ```sh\n  # no heading\n  ```\n\n## B\n\n": "## B",
+            "## A\n\n```a``` b\n\n## B\n\n": "## B",
             "## A\n\nNot in force\n------------\n\n": "Not in force",
             "## A\n\n ## Not in force\n\n": "## Not in force",
             "## A\n\ntext\n\n---\n\n": "## A",
