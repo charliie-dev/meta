@@ -193,7 +193,7 @@ before changing any of these; the mechanism is in the code, the history in git.
   `.imp.toml` change loosens it (a test or covers glob removed, id changed,
   owner added, approvals lowered, a `[[tests]]` entry changed, a
   `phase.ignore` pattern added, or new content that does not parse); exit 1
-  lists the reasons. home-manager's `imp-permit-gate` hook denies such an edit
+  lists the reasons. The permit gate of kura's `imp` plugin denies such an edit
   without a permit the user issues, so the loosening rules live here only. →
   `.mise/tasks/lib/imp-weakens.py`.
 - `imp:obligations [--base <ref>]` prints what the branch removes from and adds to
@@ -210,7 +210,7 @@ before changing any of these; the mechanism is in the code, the history in git.
   that reach the top-level entities it covers, using sem (Ataraxy-Labs/sem,
   pinned in the atom). sem's graph leaves out dot directories, so covered files
   under one come back as `unseen`, never as having no callers; tests are not
-  judged. home-manager's `imp-blast-radius` hook shows the result after a
+  judged. The Contract hook of kura's `imp` plugin shows the result after a
   Contract is written. → `.mise/tasks/lib/imp-blast.py`.
 - `imp:gate` requires a clean tree whose HEAD is the pull request head (the
   checker reads the working tree), and takes the required approvals as the
