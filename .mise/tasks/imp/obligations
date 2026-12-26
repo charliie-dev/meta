@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+#MISE description="Print the text of the Contracts that this branch removes and adds"
+#MISE hide=true
+#MISE raw=true
+#MISE tools={"aqua:astral-sh/uv"="0.13.1"}
+#USAGE flag "--base <ref>" help="Compare with the commit where the branch left <ref>"
+
+# For the person who merges: imp:check and imp:weakens do not read the prose of a
+# Contract (see lib/imp-obligations.py). Exit 0 with or without changes, 2 on an
+# error. On a pull_request event without --base, the base is the pull request's
+# base ref; the caller checks out with fetch-depth: 0.
+
+set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname "$0")/../lib/quality-tools"
+
+# shellcheck disable=SC2154
+base="${usage_base:-}"
+if [ -z "$base" ]; then
+  base=$(quality_base_ref) || exit 2
+fi
+if [ -z "$base" ]; then
+  echo "imp:obligations: no base ref; pass --base <ref>" >&2
+  exit 2
+fi
+
+exec uv run --quiet --no-project --python "$QUALITY_PYTHON" \
+  "$(dirname "$0")/../lib/imp-obligations.py" --base "$base"
