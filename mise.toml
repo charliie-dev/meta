@@ -27,7 +27,7 @@ depends = ["iac:trivy", "ci:meta-semgrep"]
 [tasks."ci:meta-semgrep"]
 description = "OpenGrep p/ci with meta's Renovate release-age policy"
 hide = true
-tools = { "github:opengrep/opengrep" = "2.0.0", "aqua:jqlang/jq" = "1.8.2" }
+tools = { "github:opengrep/opengrep" = "2.2.0", "aqua:jqlang/jq" = "1.8.2" }
 # p/ci is fetched and filtered by lib/registry-packs, which explains the
 # --no-rewrite-rule-ids that keeps the registry rule id --exclude-rule names.
 run = """

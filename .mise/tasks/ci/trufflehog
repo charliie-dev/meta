@@ -2,7 +2,7 @@
 #MISE description="Scan for verified live secrets (trufflehog; deep/release scan)"
 #MISE hide=true
 #MISE raw=true
-#MISE tools={"aqua:trufflesecurity/trufflehog"="3.99.9"}
+#MISE tools={"aqua:trufflesecurity/trufflehog"="3.101.0"}
 set -euo pipefail
 # shellcheck disable=SC1091
 source "$(dirname "$0")/../lib/require-tool"
