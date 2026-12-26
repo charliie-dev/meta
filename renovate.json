@@ -64,7 +64,7 @@
       "groupName": "security scanners",
       "minimumReleaseAge": "3 days",
       "schedule": [
-        "before 5am"
+        "at any time"
       ],
       "automerge": true,
       "automergeType": "pr"
@@ -80,7 +80,7 @@
       "groupName": "security scanners",
       "minimumReleaseAge": "3 days",
       "schedule": [
-        "before 5am"
+        "at any time"
       ],
       "automerge": true,
       "automergeType": "pr"
