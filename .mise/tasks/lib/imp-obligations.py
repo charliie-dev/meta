@@ -16,7 +16,8 @@ lines of a paragraph or a list item are printed as one, except in a file with a 
 table or the like. A ⏎ is a break that can matter: at the start of a text, a blank line before it;
 in a text, a hard break, or each break when the same words are both gone and new in the file (they
 moved, or only their breaks changed). The text in brackets above a change is the heading and the
-list items it is under.
+list items it is under. It is a help to find the place, and not a full reading of Markdown: with
+HTML tags or deep indentation it can name another heading. The list itself does not depend on it.
 """
 from __future__ import annotations
 
@@ -35,12 +36,15 @@ _ITEM_RE = re.compile(r"( *)([-*+]|\d{1,9}[.)]) {1,4}(?=\S)")
 # The start of a line that can be more than the next words of a paragraph.
 _OTHER_RE = re.compile(r"[#>|<\t]|[-*+](\s|$)|([-=*_]\s*)+$|\d+[.)]")
 # In a file with one of these, each line is printed on its own: a fence, the second row of a table,
-# a footnote, an element that keeps its white space.
-_BREAKS_RE = re.compile(r"```|~~~|\[\^|<(?:pre|script|style|textarea)\b|^[ >|:-]*-[ ]*\|[ |:-]*\r?$"
-                        r"|^[ >]*\|[ :]*-[ |:-]*\r?$", re.IGNORECASE | re.MULTILINE)
+# a footnote.
+_BREAKS_RE = re.compile(r"```|~~~|\[\^|^[ >|:-]*-[ ]*\|[ |:-]*\r?$"
+                        r"|^[ >]*\|[ :]*-[ |:-]*\r?$", re.MULTILINE)
 _HEADING_RE = re.compile(r"#{1,6}(\s|$)")
 _UNDERLINE_RE = re.compile(r" {0,3}(=+|-+)\s*$")
 _FENCE_RE = re.compile(r"`{3,}(?!.*`)|~{3,}")
+# HTML that goes on after a blank line, and what ends it.
+_HTML_RE = re.compile(r"<(?:(!--)|(?:pre|script|style|textarea)(?=[\s>]|$))", re.IGNORECASE)
+_HTML_END_RE = re.compile(r"</(?:pre|script|style|textarea)>", re.IGNORECASE)
 
 
 class Block(NamedTuple):
@@ -69,6 +73,8 @@ def blocks(text: str, join: bool = True) -> list[Block]:
     lines = text.split("\n")
     gap = False
     fence = ""
+    html: re.Pattern[str] | None = None  # the end of the HTML around the line
+    prose = False  # the last line can be the text of a heading that the next line underlines
     edge = 0  # the column where the text of the list item around the line starts
     bars = [i for i, line in enumerate(lines) if line.rstrip() == "---"]
     front = bars[1] if len(bars) > 1 and bars[0] == 0 else -1
@@ -88,12 +94,14 @@ def blocks(text: str, join: bool = True) -> list[Block]:
             if named:
                 parents[-1] = (parents[-1][0], out[-1].text.strip())
             continue
-        if fence and indent >= edge:  # with less, the list item ends, and the code block in it
+        if (fence or html) and indent >= edge:  # with less, the list item ends, and this with it
             end = line.strip(_BLANK)
-            if indent < edge + 4 and len(end) >= len(fence) and not end.strip(fence[0]):
+            if html:
+                html = None if html.search(line) else html
+            elif indent < edge + 4 and len(end) >= len(fence) and not end.strip(fence[0]):
                 fence = ""
             out.append(Block((line,), gap, (*heading, *(name for _, name in parents))))
-            gap = False
+            gap = prose = False
             continue
         # Four more spaces than the text around it make a line code: it starts nothing.
         starts = (at + _ITEM_RE.match(name).end() for at, name in parents)
@@ -104,15 +112,22 @@ def blocks(text: str, join: bool = True) -> list[Block]:
             start = edge = inner.end()
         mark = _FENCE_RE.match(line, start) if not code else None
         fence = mark[0] if mark else ""
+        tag = None if code else _HTML_RE.match(line, start)
+        html = (re.compile("-->") if tag[1] else _HTML_END_RE) if tag else None
+        if html and html.search(line, start):
+            html = None
         while parents and parents[-1][0] >= indent:
             parents.pop()
         item = None if code else _ITEM_RE.match(line)
         title = None if code else _HEADING_RE.match(words)
-        underlined = out[-1].text.strip() if out and not gap and _UNDERLINE_RE.match(line) else ""
+        rule = _UNDERLINE_RE.match(line)
+        below = not gap and not (named and indent < room)  # in the same paragraph as the last line
+        underlined = out[-1].text.strip() if rule and prose and below else ""
         if title or underlined:
             heading, parents = [], []
         out.append(Block((line,), gap, (*heading, *(name for _, name in parents))))
         gap, room, named = False, -1, bool(item)
+        prose = not (title or rule or tag or code)
         if title or underlined:
             heading = [underlined or line.strip()]
         elif item:

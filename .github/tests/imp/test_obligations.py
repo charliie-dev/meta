@@ -279,6 +279,18 @@ class ObligationsTest(unittest.TestCase):
             "## A\n\n    - a\n      ## no heading\n\n": "## A",
             "## A\n\n1. a\n  ```\n  # no heading\n  ```\n\n": "## A",
             "## A\n\n- - ```\n    # no heading\n    ```\n\n": "## A",
+            "## A\n\n<!--\n# no heading\n-->\n\n": "## A",
+            "## A\n\n<!-- a -->\n## B\n\n": "## B",
+            "## A\n\n<!--\na\n-->\n## B\n\n": "## B",
+            "## A\n\n<PRE>\n\n# no heading\na</PRE>\n## B\n\n": "## B",
+            "## A\n\n<prefix>\n\n## B\n\n": "## B",
+            "## A\n\n- <!--\n  # no heading\n\n## B\n\n": "## B",
+            "## A\n\n    <!--\n\n## B\n\n": "## B",
+            "## A\n\n<pre>\n\n# no heading\n</pre>\n\n": "## A",
+            "## A\n\n<!--\na\n-->\n---\n\n": "## A",
+            "## A\n\n```\na\n```\n---\n\n": "## A",
+            "## A\n\n- a\n---\n\n": "## A",
+            "## A\n\n---\n---\n\n": "## A",
             "## A\n\n```a``` b\n\n## B\n\n": "## B",
             "## A\n\nNot in force\n------------\n\n": "Not in force",
             "## A\n\n ## Not in force\n\n": "## Not in force",
@@ -373,6 +385,15 @@ class ObligationsTest(unittest.TestCase):
         self.put("c1", TEXT.replace("the flag", "the\u202e \x1b[2J\x9bflag ##[add-mask]x"))
         self.commit()
         self.assertIn("+ ⏎1. the‹U+202E› ‹U+001B›[2J‹U+009B›flag ##‹U+005B›add-mask]x", self.lines())
+
+    def test_no_line_starts_as_a_command_of_the_runner(self):
+        self.start()
+        self.put("c1", TEXT + "::add-mask::x\n\n::stop-commands::y\n\n## ::error::z\n\n::notice::a\n")
+        self.put("::warning::b", "::debug::c\n")
+        self.commit()
+        found = self.lines()
+        self.assertTrue(any("::stop-commands::y" in line for line in found))
+        self.assertEqual([line for line in found if line.lstrip().startswith("::")], [])
 
     def test_a_file_that_is_not_utf8_still_shows(self):
         self.start()
