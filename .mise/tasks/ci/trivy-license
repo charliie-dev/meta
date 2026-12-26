@@ -2,7 +2,7 @@
 #MISE description="Run Trivy license compliance check"
 #MISE hide=true
 #MISE raw=true
-#MISE tools={trivy="0.76.2"}
+#MISE tools={trivy="0.77.0"}
 
 # shellcheck disable=SC1091
 source "$(dirname "$0")/../lib/require-tool"
