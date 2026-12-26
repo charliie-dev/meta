@@ -38,10 +38,9 @@ _OTHER_RE = re.compile(r"[#>|<\t]|[-*+](\s|$)|([-=*_]\s*)+$|\d+[.)]")
 # a footnote, an element that keeps its white space.
 _BREAKS_RE = re.compile(r"```|~~~|\[\^|<(?:pre|script|style|textarea)\b|^[ >|:-]*-[ ]*\|[ |:-]*\r?$"
                         r"|^[ >]*\|[ :]*-[ |:-]*\r?$", re.IGNORECASE | re.MULTILINE)
-_HEADING_RE = re.compile(r" {0,3}#{1,6}(\s|$)")
+_HEADING_RE = re.compile(r"#{1,6}(\s|$)")
 _UNDERLINE_RE = re.compile(r" {0,3}(=+|-+)\s*$")
-# The start of a code block, also as the first line of a list item.
-_FENCE_RE = re.compile(r"(?:(?:[-*+]|\d{1,9}[.)]) | )*(`{3,}(?!.*`)|~{3,})")
+_FENCE_RE = re.compile(r"`{3,}(?!.*`)|~{3,}")
 
 
 class Block(NamedTuple):
@@ -70,6 +69,7 @@ def blocks(text: str, join: bool = True) -> list[Block]:
     lines = text.split("\n")
     gap = False
     fence = ""
+    edge = 0  # the column where the text of the list item around the line starts
     bars = [i for i, line in enumerate(lines) if line.rstrip() == "---"]
     front = bars[1] if len(bars) > 1 and bars[0] == 0 else -1
 
@@ -88,19 +88,26 @@ def blocks(text: str, join: bool = True) -> list[Block]:
             if named:
                 parents[-1] = (parents[-1][0], out[-1].text.strip())
             continue
-        if fence:
+        if fence and indent >= edge:  # with less, the list item ends, and the code block in it
             end = line.strip(_BLANK)
-            if len(end) >= len(fence) and not end.strip(fence[0]):
+            if indent < edge + 4 and len(end) >= len(fence) and not end.strip(fence[0]):
                 fence = ""
             out.append(Block((line,), gap, (*heading, *(name for _, name in parents))))
             gap = False
             continue
-        mark = _FENCE_RE.match(line)
-        fence = mark[1] if mark else ""
+        # Four more spaces than the text around it make a line code: it starts nothing.
+        starts = (at + _ITEM_RE.match(name).end() for at, name in parents)
+        edge = max((start for start in starts if start <= indent), default=0)
+        code = indent >= edge + 4
+        start = indent
+        while not code and (inner := _ITEM_RE.match(line, start)):
+            start = edge = inner.end()
+        mark = _FENCE_RE.match(line, start) if not code else None
+        fence = mark[0] if mark else ""
         while parents and parents[-1][0] >= indent:
             parents.pop()
-        item = _ITEM_RE.match(line)
-        title = _HEADING_RE.match(line)
+        item = None if code else _ITEM_RE.match(line)
+        title = None if code else _HEADING_RE.match(words)
         underlined = out[-1].text.strip() if out and not gap and _UNDERLINE_RE.match(line) else ""
         if title or underlined:
             heading, parents = [], []
