@@ -1,16 +1,24 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "charliie-dev Renovate preset. registryAliases declares dhi.io as a standalone Docker registry; without this Renovate would parse 'dhi.io/python' as Docker Hub user 'dhi.io' and query index.docker.io. See https://github.com/renovatebot/renovate/discussions/40077",
+  "description": "charliie-dev Renovate preset. registryAliases declares dhi.io as a standalone Docker registry; without this Renovate would parse 'dhi.io/python' as Docker Hub user 'dhi.io' and query index.docker.io. See https://github.com/renovatebot/renovate/discussions/40077. schedule is the whole of Monday, not schedule:earlyMondays: GitHub starts the nightly run hours after its cron time (05:57 to 09:02 Taipei in the first week), so a window that ends at 04:00 never matched and no weekly update opened. prHourlyLimit is 0 because Renovate runs once a day, so the default of 2 an hour means 2 a week. lockFileMaintenance has the same schedule here because its default also ends at 04:00; a repository that wants it sets enabled itself.",
   "extends": [
     "config:recommended",
     ":timezone(Asia/Taipei)",
-    "schedule:earlyMondays",
     "github>charliie-dev/meta:renovate-gomod-tidy"
   ],
   "registryAliases": {
     "dhi.io": "dhi.io"
   },
   "minimumReleaseAge": "3 days",
+  "schedule": [
+    "* * * * 1"
+  ],
+  "prHourlyLimit": 0,
+  "lockFileMaintenance": {
+    "schedule": [
+      "* * * * 1"
+    ]
+  },
   "customManagers": [
     {
       "customType": "regex",
