@@ -249,7 +249,7 @@ jobs:
           fi
           cat > "${mise_root}/work/mise.toml" <<'MISE_TOML'
           [tools]
-          "github:securego/gosec" = "v2.30.0"
+          "github:securego/gosec" = "v2.31.0"
           MISE_TOML
 
       # Same action pin and mise version as mise-task.yml. The action runs mise

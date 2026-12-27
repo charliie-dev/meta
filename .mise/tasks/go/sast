@@ -3,7 +3,7 @@
 #MISE hide=true
 #MISE raw=true
 #MISE depends=["go:install"]
-#MISE tools={"github:securego/gosec"="v2.30.0"}
+#MISE tools={"github:securego/gosec"="v2.31.0"}
 
 # The gosec release binary type-checks with the go/types of the Go its release was built with: on a
 # module whose go.mod declares a newer Go language version, every package reports an error until a
