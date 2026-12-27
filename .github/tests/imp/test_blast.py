@@ -26,7 +26,9 @@ spec = json.load(open(os.environ["STUB_SPEC"]))
 if a[0] == "find":
     key = "find " + a[a.index("--in") + 1]
 else:
-    key = "impact " + a[1] + " " + a[a.index("--file") + 1]
+    # The spec names a top-level entity as `impact NAME FILE`, a member by its id.
+    file, kind, name = a[a.index("--entity-id") + 1].split("::", 2)
+    key = "impact " + (a[2] if "::" in name else name + " " + file)
 ans = spec.get(key)
 if ans is None:
     sys.exit(1)
@@ -100,6 +102,51 @@ class BlastTest(unittest.TestCase):
         self.assertEqual((r["incomplete"], r["truncated"]), (0, False))
         # Nested entities (parent_id set) are not queried.
         self.assertNotIn("helper", [c[1] for c in self.calls() if c[0] == "impact"])
+
+    def test_named_entities_are_the_only_ones_queried(self):
+        self.contract(["src/a.rs::File::parse"])
+        self.spec({
+            "find src/a.rs": [ent("parse"), ent("parse", parent="src/a.rs::impl::File<'t>")],
+            "impact src/a.rs::impl::File<'t>::parse": {"callersComplete": True, "dependents": [
+                dep("main", "src/other.rs"),
+                {**dep("parse", "src/a.rs"), "entityId": "src/a.rs::impl::Other::parse"},
+                {**dep("parse", "src/a.rs"), "entityId": "src/a.rs::impl::File<'t>::parse"},
+                {**dep("near", "src/a.rs"), "entityId": "src/a.rs::function::near"}]},
+        })
+        [found] = self.blast()["outside"]
+        self.assertEqual([d["name"] for d in found["dependents"]], ["main", "parse", "near"])
+        self.assertEqual(len([c for c in self.calls() if c[0] == "impact"]), 1)
+
+    def test_the_name_of_a_class_covers_its_methods(self):
+        self.contract(["src/a.rs::Store"])
+        self.spec({"find src/a.rs": [ent("Store", "class")], "impact Store src/a.rs": {"dependents": [
+            {**dep("clone", "src/a.rs", "method"), "entityId": "src/a.rs::class::Store::clone"},
+            {**dep("make", "src/a.rs", "method"), "entityId": "src/a.rs::class::StoreX::make"}]}})
+        [found] = self.blast()["outside"]
+        self.assertEqual([d["name"] for d in found["dependents"]], ["make"])
+
+    def test_a_name_without_an_entity_is_counted(self):
+        self.contract(["src/a.rs::LIMIT"])
+        self.spec({"find src/a.rs": [ent("parse")]})
+        self.assertEqual((self.blast()["outside"], self.blast()["incomplete"]), ([], 1))
+
+    def test_a_function_is_asked_for_by_its_id(self):
+        self.contract(["src/a.rs::load"])
+        self.spec({"find src/a.rs": [ent("load"), ent("load", "method", "src/a.rs::type::Store")]})
+        self.blast()
+        [call] = [c for c in self.calls() if c[0] == "impact"]
+        self.assertEqual(call[1:3], ["--entity-id", "src/a.rs::function::load"])
+
+    def test_a_named_constant_is_queried(self):
+        self.contract(["src/a.rs::MAX"])
+        self.spec({"find src/a.rs": [ent("MAX", "constant"), ent("MIN", "constant")],
+                   "impact MAX src/a.rs": {"dependents": [dep("uses", "src/other.rs")]}})
+        self.assertEqual([o["entity"] for o in self.blast()["outside"]], ["MAX"])
+
+    def test_an_entity_that_sem_cannot_answer_for_is_counted(self):
+        self.contract(["src/a.rs"])
+        self.spec({"find src/a.rs": [ent("parse")]})
+        self.assertEqual(self.blast()["incomplete"], 1)
 
     # ---- known-bad: what sem cannot see is named, not reported as safe --------------------
 

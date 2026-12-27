@@ -3,11 +3,13 @@
 #MISE hide=true
 #MISE raw=true
 #MISE tools={"aqua:astral-sh/uv"="0.13.1"}
+#USAGE flag "--lines <lines>" help="Changed lines of the one path, such as 10-12,40: list only the Contracts that cover what they touch"
 #USAGE arg "<paths>" var=#true help="Files, relative to the current directory or absolute"
 
 # Used by the imp contract hooks to remind the agent which Contract an edit
-# touches. A Contract with covers also covers its own file. Exit 2 with the
-# error on stderr when .imp.toml or a Contract cannot be read.
+# touches. A Contract with covers also covers its own file. With --lines, sem
+# (Ataraxy-Labs/sem) finds the entities that the lines touch; see lib/imp-receipt.py.
+# Exit 2 with the error on stderr when .imp.toml or a Contract cannot be read.
 
 set -euo pipefail
 # shellcheck disable=SC1091
@@ -16,5 +18,14 @@ source "$(dirname "$0")/../lib/quality-tools"
 # usage passes a variadic arg as one shell-quoted string.
 # shellcheck disable=SC2154
 eval "set -- ${usage_paths}"
+lines=${usage_lines:-}
+if [[ -n "$lines" && -z "${IMP_SEM:-}" ]]; then
+  # Not a tool of this task: when sem cannot be installed, the task must still list each Contract
+  # of the file. imp/blast has the pin.
+  sem=$(grep -o 'github:Ataraxy-Labs/sem"="[^"]*' "$(dirname "$0")/blast" | sed 's/"="/@/')
+  IMP_SEM=$(mise x "$sem" -- sh -c 'command -v sem') || IMP_SEM=/nonexistent/sem
+  export IMP_SEM
+fi
+export SEM_CACHE_DIR="${SEM_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sem}"
 exec uv run --quiet --no-project --python "$QUALITY_PYTHON" \
-  "$(dirname "$0")/../lib/imp-receipt.py" covers "$@"
+  "$(dirname "$0")/../lib/imp-receipt.py" covers ${lines:+"--lines=$lines"} "$@"
