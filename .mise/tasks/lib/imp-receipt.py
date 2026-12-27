@@ -4,8 +4,13 @@
 Stdlib only; the imp:covers, imp:run and imp:verify atoms run this file in place and
 it loads the checker (imp-check.py) next to it, so a repository keeps no copy of either.
 
-  covers PATH...  JSON list of the Contracts whose `covers` globs match any PATH. A
-                  Contract with covers also covers its own file. Exit 0.
+  covers [--lines A-B[,C-D...]] PATH...
+                  JSON list of the Contracts whose `covers` globs match any PATH. A
+                  Contract with covers also covers its own file. With --lines (one PATH only;
+                  lines of the file as it is on disk), a Contract that names entities of the
+                  file (`src/a.rs::load`) is listed only when those lines touch one of them or
+                  a test that the Contract lists. If sem cannot tell where a named entity is,
+                  the Contract is listed. Exit 0.
   run ID...       Runs each listed test through its [[tests]] `run` template, appends a
                   receipt, prints IMP-RUN-PASS <id> or IMP-RUN-FAIL <id> on stdout.
                   Exit 0 only when every Contract passed.
@@ -27,6 +32,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shlex
 import signal
 import stat
@@ -60,16 +66,83 @@ def _rel_inside(root: Path, raw: str) -> str | None:
         return None
 
 
-def covering(root: Path, paths: list[str]) -> list[dict]:
+def parse_lines(spec: str) -> list[tuple[int, int]]:
+    out = []
+    for part in spec.split(","):
+        first, sep, last = part.partition("-")
+        if not (first.isdecimal() and (last.isdecimal() if sep else True)):
+            raise ImpError(f"invalid --lines: {spec!r}")
+        out.append((int(first), int(last or first)))
+        if not 0 < out[-1][0] <= out[-1][1]:
+            raise ImpError(f"invalid --lines: {spec!r}")
+    return out
+
+
+def _touches(contract, names: set[str], entities: list[dict], words: set[str],
+             lines: list[tuple[int, int]]) -> bool:
+    """Whether the lines touch an entity that the Contract names, or one of its tests. True when
+    a name, or a test that is in the file, has no entity: then nobody can tell that the lines are
+    elsewhere."""
+    located, seen = set(), set()
+    for e in entities:
+        mine = imp.entity_name(e)
+        located.add(mine)
+        seen.add(e["name"])
+        if (mine in names or e["name"] in contract.tests) and any(
+                a <= last and first <= b for a, b in lines for first, last in e["spans"]):
+            return True
+    return not names <= located or not {t for t in contract.tests if t in words} <= seen
+
+
+def _entities(root: Path, rel: str) -> tuple[list[dict], set[str]]:
+    """(entities, words) of the file: sem's entities, each with its `spans`: its own lines with what stands directly
+    above it, and for a member of an impl block, a class, a trait or an interface also what stands above
+    the first member.
+
+    sem starts an entity below its decorators, attributes, doc comments and overload signatures."""
+    try:
+        found = imp.sem(root, ["find", "--in", rel, "--json"])
+        text = (root / rel).read_text(encoding="utf-8", errors="replace").split("\n")
+    except (ImpError, OSError) as e:
+        print(f"imp:covers: {e}; listing each Contract of {rel}", file=sys.stderr)
+        return [], set()
+    entities = [e for e in found if isinstance(e, dict) and isinstance(e.get("name"), str)
+                and all(isinstance(e.get(k), int) for k in ("start_line", "end_line"))
+                ] if isinstance(found, list) else []
+    ends = {e["end_line"] for e in entities}
+    blocks = [e for e in entities if e.get("type") in ("impl", "class", "trait", "interface")]
+    for e in entities:
+        first = e["start_line"]
+        while 1 < first <= len(text) and text[first - 2].strip() and first - 1 not in ends:
+            first -= 1
+        e["spans"] = [(first, e["end_line"])]
+    for block in blocks:
+        inside = [e for e in entities if e is not block and e.get("parent_id")
+                  and block["start_line"] <= e["start_line"] and e["end_line"] <= block["end_line"]]
+        for e in inside:
+            e["spans"].append((block["spans"][0][0], min(m["start_line"] for m in inside) - 1))
+    return entities, set(re.findall(r"\w+", "\n".join(text)))
+
+
+def covering(root: Path, paths: list[str], lines: list[tuple[int, int]] | None = None) -> list[dict]:
     root = root.resolve()
     rels = [r for r in (_rel_inside(root, p) for p in paths) if r]
+    entities, words = None, set()
     out = []
     for c in imp.load_contracts(root):
         if not c.covers:
             continue
         own = imp._rel(root, c.path)
-        if any(r == own or any(imp._glob_match(g, r) for g in c.covers) for r in rels):
-            out.append({"id": c.id, "title": c.title, "tests": c.tests, "path": own})
+        hits = [r for r in rels if r == own or imp.covers_file(c, r)]
+        if not hits:
+            continue
+        names = imp.covered_names(c, hits[0]) if lines and hits[0] != own else None
+        if names:
+            if entities is None:
+                entities, words = _entities(root, hits[0])
+            if not _touches(c, names, entities, words, lines):
+                continue
+        out.append({"id": c.id, "title": c.title, "tests": c.tests, "path": own})
     return out
 
 
@@ -249,12 +322,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", default=".", help="repo root containing .imp.toml (default: .)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, meta in (("covers", "PATH"), ("run", "ID"), ("verify", "ID")):
-        sub.add_parser(name).add_argument("args", nargs="+", metavar=meta)
+        p = sub.add_parser(name)
+        p.add_argument("args", nargs="+", metavar=meta)
+        if name == "covers":
+            p.add_argument("--lines", help="changed lines of the one PATH, such as 10-12,40")
     args = ap.parse_args(argv)
     root = Path(args.root).resolve()
     try:
         if args.cmd == "covers":
-            print(json.dumps(covering(root, args.args), ensure_ascii=False))
+            if args.lines and len(args.args) != 1:
+                raise ImpError("--lines needs exactly one PATH")
+            lines = parse_lines(args.lines) if args.lines else None
+            print(json.dumps(covering(root, args.args, lines), ensure_ascii=False))
             return 0
         if args.cmd == "run":
             return cmd_run(root, args.args)

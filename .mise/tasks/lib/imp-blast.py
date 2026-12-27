@@ -8,15 +8,16 @@ Stdlib only; the imp:blast atom runs this file in place and it loads the checker
 
 PATH is the Contract, relative to the repo root (docs/contract/<id>.md). For each file its
 covers globs match, sem (Ataraxy-Labs/sem, `$IMP_SEM` or `sem` on PATH) lists the top-level
-entities and, per entity, its direct dependents. Prints one JSON object:
+entities, or only those that the covers name, and, per entity, its direct dependents. Prints
+one JSON object:
 
   contract     the Contract id
   covered      how many files the covers globs match
-  outside      entities with dependents in files the covers do not match, most first:
+  outside      entities with dependents that the covers do not match, most first:
                {"entity", "type", "file", "dependents": [{"name", "type", "file", "line"}]}
   unseen       covered files under a dot directory: sem's graph leaves them out, so no
                answer about them is a finding
-  incomplete   how many entities sem reports callers for that it could not all resolve
+  incomplete   how many entities sem could not find all callers of
   truncated    true when a cap or the time budget stopped the scan early
 
 Tests are not judged: the Contract's own tests and imp:verify do that. Exit 0 with the
@@ -28,7 +29,6 @@ import argparse
 import importlib.util
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -38,12 +38,13 @@ imp = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = imp
 _spec.loader.exec_module(imp)
 
-KINDS = {"function", "class", "struct", "enum", "trait", "interface"}
+KINDS = {"function", "method", "class", "struct", "enum", "trait", "interface"}
+# What a Contract can also name; not asked for when it covers a whole file.
+NAMED_KINDS = KINDS | {"constant", "static", "variable", "type"}
 MAX_FILES = 15
 MAX_PER_FILE = 10
 MAX_CALLS = 40
 MAX_REPORTED = 10
-CALL_TIMEOUT = 20
 
 
 def _budget() -> float:
@@ -53,21 +54,17 @@ def _budget() -> float:
         return 45.0
 
 
-def _sem(root: Path, args: list[str]):
-    exe = os.environ.get("IMP_SEM") or "sem"
-    try:
-        r = subprocess.run([exe, *args], check=False, cwd=root, capture_output=True, text=True,
-                           encoding="utf-8", timeout=CALL_TIMEOUT)
-    except FileNotFoundError:
-        raise imp.ImpError(f"sem not found: {exe}") from None
-    except subprocess.TimeoutExpired:
-        return None
-    if r.returncode != 0 or not r.stdout.strip():
-        return None
-    try:
-        return json.loads(r.stdout)
-    except ValueError:
-        return None
+def _unnamed(contract, dependent: dict) -> bool:
+    """Whether the covers name entities of the dependent's file, but not the dependent."""
+    file = str(dependent.get("file"))
+    names = imp.covered_names(contract, file)
+    # `<file>::<kind>::<name>` at the top level, `<file>::<kind>::<parent>::<name>` for a member.
+    owner = str(dependent.get("entityId") or "").removesuffix(f"::{dependent.get('name')}")
+    member = owner.removeprefix(f"{file}::").count("::") > 0
+    entity = {**dependent, "parent_id": owner if member else None}
+    # The lines of a class hold its methods, so the name of the class covers them.
+    return (names is not None and imp.entity_name(entity) not in names
+            and not any(f"{owner}::".startswith(f"{file}::class::{name}::") for name in names))
 
 
 def _contract(root: Path, path: str):
@@ -95,11 +92,17 @@ def blast(root: Path, path: str) -> dict:
         if time.monotonic() > deadline:
             report["truncated"] = True
             break
-        ents = _sem(root, ["find", "--in", f, "--json"])
+        ents = imp.sem(root, ["find", "--in", f, "--json"])
         if not isinstance(ents, list):
             continue
-        tops = [e for e in ents if isinstance(e, dict) and e.get("parent_id") is None
-                and e.get("type") in KINDS and isinstance(e.get("name"), str)]
+        names = imp.covered_names(c, f)
+        if names is not None:
+            report["incomplete"] += len(names - {imp.entity_name(e) for e in ents if isinstance(e, dict)})
+        tops = [e for e in ents if isinstance(e, dict)
+                and e.get("type") in (KINDS if names is None else NAMED_KINDS)
+                and isinstance(e.get("name"), str)
+                and (e.get("parent_id") is None if names is None
+                     else imp.entity_name(e) in names)]
         if len(tops) > MAX_PER_FILE:
             tops, report["truncated"] = tops[:MAX_PER_FILE], True
         targets += [(f, e) for e in tops]
@@ -109,8 +112,12 @@ def blast(root: Path, path: str) -> dict:
         if time.monotonic() > deadline:
             report["truncated"] = True
             break
-        res = _sem(root, ["impact", e["name"], "--file", f, "--dependents", "--format", "json"])
+        # By id: a function and a method of one file can share a name.
+        owner = e.get("parent_id") or f"{f}::{e['type']}"
+        res = imp.sem(root, ["impact", "--entity-id", f"{owner}::{e['name']}",
+                             "--dependents", "--format", "json"])
         if not isinstance(res, dict):
+            report["incomplete"] += 1
             continue
         if res.get("callersComplete") is False:
             report["incomplete"] += 1
@@ -119,7 +126,7 @@ def blast(root: Path, path: str) -> dict:
              "line": (d.get("lines") or [None])[0]}
             for d in res.get("dependents") or []
             if isinstance(d, dict) and d.get("type") != "test"
-            and d.get("file") not in covered_set
+            and (d.get("file") not in covered_set or _unnamed(c, d))
         ]
         if deps:
             report["outside"].append({"entity": e["name"], "type": e["type"], "file": f,

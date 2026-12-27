@@ -65,6 +65,11 @@ class WeakensTest(unittest.TestCase):
     def test_contract_loosening_is_reported(self):
         self.assertEqual(self.c(contract(tests=("a",))), (1, ["test removed: b"]))
         self.assertEqual(self.c(contract(covers=("src/a.py",))), (1, ["covers glob removed: src/**"]))
+        # A whole file takes the place of a name in it.
+        named = contract(covers=("src/a.py::load",))
+        self.assertEqual(imp_weakens.contract_weakens(named, contract(covers=("src/a.py",))), [])
+        # Narrowing a file to one of its functions loosens too.
+        self.assertEqual(self.c(contract(covers=("src/**::load",))), (1, ["covers glob removed: src/**"]))
         self.assertEqual(self.c(contract(cid="c2")), (1, ["id changed: 'c1' -> 'c2'"]))
         self.assertEqual(self.c(contract(owner="upstream")), (1, ["owner added: upstream"]))
         code, reasons = self.c("no frontmatter")

@@ -56,7 +56,9 @@ def contract_weakens(old: str, new: str) -> list[str]:
     if n_id != o_id:
         out.append(f"id changed: {o_id!r} -> {n_id!r}")
     out += [f"test removed: {t}" for t in o_tests if t not in n_tests]
-    out += [f"covers glob removed: {g}" for g in o_covers if g not in n_covers]
+    # `src/a.rs` covers each name in it, so it can take the place of `src/a.rs::load`.
+    out += [f"covers glob removed: {g}" for g in o_covers
+            if g not in n_covers and imp.split_cover(g)[0] not in n_covers]
     if n_owner and not o_owner:
         out.append(f"owner added: {n_owner}")
     return out

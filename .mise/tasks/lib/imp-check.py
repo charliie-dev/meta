@@ -16,7 +16,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 DEFAULT_PHASE_IGNORE = ["docs/**", "*.md", ".github/**"]
 
@@ -354,10 +354,84 @@ def collect_test_names(root: Path, cfg: Config) -> set[str]:
     return set(locate_tests(root, cfg))
 
 
+def split_cover(cover: str) -> tuple[str, str | None]:
+    """A covers entry as (file glob, entity name); the name is None for a whole file.
+
+    `src/a.rs::load` names one entity of the file, `src/a.rs::Store::load` a member of one."""
+    glob, sep, name = cover.partition("::")
+    return glob, name if sep else None
+
+
+def covers_file(contract: Contract, rel: str) -> bool:
+    return any(_glob_match(split_cover(c)[0], rel) for c in contract.covers)
+
+
+def covered_names(contract: Contract, rel: str) -> set[str] | None:
+    """The entities of rel that the Contract covers; None when it covers the whole file."""
+    names = {name for glob, name in map(split_cover, contract.covers) if _glob_match(glob, rel)}
+    return None if None in names else names
+
+
 def covered_files(root: Path, contract: Contract, files: list[str] | None = None) -> list[str]:
     """Repo files matched by any of the Contract's covers globs, sorted."""
     files = _repo_files(Path(root)) if files is None else files
-    return sorted(f for f in files if any(_glob_match(g, f) for g in contract.covers))
+    return sorted(f for f in files if covers_file(contract, f))
+
+
+def sem(root: Path, args: list[str], timeout: float = 20):
+    """The JSON that sem (Ataraxy-Labs/sem, `$IMP_SEM` or `sem` on PATH) prints, or None when it
+    fails, times out or prints none. Raises ImpError when there is no sem."""
+    exe = os.environ.get("IMP_SEM") or "sem"
+    try:
+        r = subprocess.run([exe, *args], check=False, cwd=root, capture_output=True, text=True,
+                           encoding="utf-8", timeout=timeout)
+    except OSError as e:
+        raise ImpError(f"cannot run sem: {e}") from None
+    except subprocess.TimeoutExpired:
+        return None
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return None
+
+
+def entity_name(entity: dict) -> str | None:
+    """The covers name of a sem entity, qualified by its parent. A Rust impl block has none: its
+    type's name means the declaration, and each method has a name of its own.
+
+    sem's parent_id is `<file>::<kind>::<parent>`. The parent can be `File<'t>`, `S[T]`,
+    `fmt::Display for &'a mut Config` or, when a file has several impl blocks of one type,
+    `Git@L3`; the covers name has only the type."""
+    if entity.get("type") == "impl":
+        return None
+    parent = str(entity.get("parent_id") or "").split("::", 2)[-1]
+    parent, nested = parent.replace("->", ""), None
+    while nested != parent:
+        nested, parent = parent, re.sub(r"<[^<>]*>|\[[^\[\]]*\]", "", parent)
+    parent = re.sub(r"@L\d+$", "", parent.rsplit(" for ", 1)[-1])
+    parent = re.sub(r"^(?:[&*\s]|'\w+\s|mut\s|const\s|dyn\s)+", "", parent).rsplit("::", 1)[-1].strip()
+    return f"{parent}::{entity.get('name')}" if parent else entity.get("name")
+
+
+def _name_errors(root: Path, contract: Contract, files: list[str]) -> list[str]:
+    # The checker runs without sem, so it asks only that each part of the name is still a word in a
+    # matching file. It misses a rename that leaves the old name in a comment or in a call.
+    errors = []
+    for cover in contract.covers:
+        glob, name = split_cover(cover)
+        if name is None:
+            continue
+        if not all(name.split("::")):
+            errors.append(f"covers name is empty: {cover}")
+            continue
+        texts = [(root / f).read_text(encoding="utf-8", errors="replace")
+                 for f in files if _glob_match(glob, f) and (root / f).is_file()]
+        if texts and not any(all(re.search(rf"(?<!\w){re.escape(part)}(?!\w)", t)
+                                 for part in name.split("::")) for t in texts):
+            errors.append(f"covers name not found in the file: {cover}")
+    return errors
 
 
 def validate(root: Path, cfg: Config) -> list[str]:
@@ -384,7 +458,8 @@ def validate(root: Path, cfg: Config) -> list[str]:
         if c.covers:
             files = _repo_files(root) if files is None else files
             errors += [f"{rel}: covers glob matches no file: {g}" for g in c.covers
-                       if not any(_glob_match(g, f) for f in files)]
+                       if not any(_glob_match(split_cover(g)[0], f) for f in files)]
+            errors += [f"{rel}: {e}" for e in _name_errors(root, c, files)]
             # A covered Contract's tests are run by imp:run, so each needs a run template.
             errors += [f"{rel}: test {t} has no run template in .imp.toml" for t in c.tests
                        if t in located and any(p.run is None for _, p in located[t])]

@@ -125,6 +125,142 @@ class CoversTest(Base):
         self.assertIn("missing frontmatter", err)
 
 
+class CoversNamesTest(Base):
+    """covers entries that name an entity of a file; sem is a stub that prints $STUB_ENTITIES."""
+
+    ENTITIES = [
+        {"name": "load", "type": "function", "start_line": 10, "end_line": 20, "parent_id": None},
+        {"name": "Store", "type": "struct", "start_line": 30, "end_line": 35, "parent_id": None},
+        {"name": "Store", "type": "impl", "start_line": 37, "end_line": 60, "parent_id": None},
+        {"name": "load", "type": "function", "start_line": 40, "end_line": 50,
+         "parent_id": "src/a.py::impl::Store<'t>"},
+        {"name": "default", "type": "function", "start_line": 55, "end_line": 58,
+         "parent_id": "src/a.py::impl::Default for Store"},
+        {"name": "alpha", "type": "function", "start_line": 70, "end_line": 75, "parent_id": None},
+    ]
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "src" / "a.py").write_text("load Store default\n")
+        self.sem = self.root / "sem"
+        self.sem.write_text('#!/bin/sh\nprintf "%s" "$STUB_ENTITIES"\n')
+        self.sem.chmod(0o755)
+        env = mock.patch.dict(os.environ, {"IMP_SEM": str(self.sem)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.stub(json.dumps(self.ENTITIES))
+        self.write("file", covers=["src/a.py"])
+        self.write("func", tests=["alpha"], covers=["src/a.py::load"])
+        self.write("method", covers=["src/*.py::Store::load", "src/a.py::Store::default"])
+        self.write("type", covers=["src/a.py::Store"])
+
+    def stub(self, text):
+        os.environ["STUB_ENTITIES"] = text
+        self.addCleanup(os.environ.pop, "STUB_ENTITIES", None)
+
+    def ids(self, *argv):
+        code, out, err = self.r("covers", *argv)
+        self.assertEqual(code, 0, err)
+        return [c["id"] for c in json.loads(out)]
+
+    def test_lines_list_only_what_they_touch(self):
+        for lines, want in (("12", ["file", "func"]), ("20-21", ["file", "func"]), ("21-29", ["file"]),
+                            ("45", ["file", "method"]), ("55-56", ["file", "method"]),
+                            ("31", ["file", "type"]), ("38", ["file", "method"]), ("60", ["file"]),
+                            ("1,15,31", ["file", "func", "type"]),
+                            ("72", ["file", "func"])):  # a test that the Contract lists
+            with self.subTest(lines):
+                self.assertEqual(self.ids("--lines", lines, "src/a.py"), want)
+
+    def test_lines_above_an_entity_and_the_header_of_its_block_are_part_of_it(self):
+        text = ["use x;", "", "// Doc.", "#[inline]", "fn load() {", "}", "", "// About the block.",
+                "impl<T> Store<T> {", "    #[cold]", "    fn load() {", "    }",
+                "    fn other() {", "    }", "}"]
+        (self.root / "src" / "a.py").write_text("\n".join(text) + "\n// Store default\n")
+        block = {"parent_id": "src/a.py::impl::Store<T>@L9", "type": "function"}
+        self.stub(json.dumps([
+            {"name": "load", "type": "function", "start_line": 5, "end_line": 6, "parent_id": None},
+            {"name": "Store<T>", "type": "impl", "start_line": 9, "end_line": 15, "parent_id": None},
+            {"name": "load", "start_line": 11, "end_line": 12, **block},
+            {"name": "default", "start_line": 13, "end_line": 14, **block},
+        ]))
+        (self.root / "docs" / "contract" / "type.md").unlink()
+        self.write("other", covers=["src/a.py::Store::default"])
+        for lines, want in (("1", ["file"]), ("3", ["file", "func"]), ("4", ["file", "func"]),
+                            ("7", ["file"]), ("8", ["file", "method", "other"]),
+                            ("9", ["file", "method", "other"]), ("13", ["file", "method", "other"]),
+                            ("15", ["file"])):
+            with self.subTest(lines):
+                self.assertEqual(self.ids("--lines", lines, "src/a.py"), want)
+
+    def test_the_header_and_the_fields_of_a_class_are_part_of_its_members(self):
+        (self.root / "docs" / "contract" / "func.md").unlink()
+        self.write("method", covers=["src/a.py::Store::load"])
+        for kind in ("class", "trait", "interface"):
+            self.stub(json.dumps([
+                {"name": "Store", "type": kind, "start_line": 1, "end_line": 9, "parent_id": None},
+                {"name": "load", "type": "function", "start_line": 5, "end_line": 6,
+                 "parent_id": f"src/a.py::{kind}::Store"},
+            ]))
+            for lines, want in (("1", ["file", "method", "type"]), ("8", ["file", "type"])):
+                with self.subTest(f"{kind} {lines}"):
+                    self.assertEqual(self.ids("--lines", lines, "src/a.py"), want)
+
+    def test_names_come_from_each_form_of_a_parent(self):
+        for parent, want in (("impl::Git@L3", "Git::x"), ("impl::Gen<std::path::PathBuf>", "Gen::x"),
+                             ("impl::fmt::Display for Side<'_>@L9", "Side::x"), ("type::S[T]", "S::x"),
+                             ("impl::From<Vec<T>> for Json", "Json::x"), ("class::Svc", "Svc::x"),
+                             ("impl::Run for &'a mut Git", "Git::x"), ("impl::dyn Git", "Git::x"),
+                             ("impl::W<fn(u8) -> u8>@L3", "W::x"),
+                             ("function::load", "load::x")):
+            with self.subTest(parent):
+                self.assertEqual(imp_check.entity_name({"name": "x", "parent_id": f"src/g.rs::{parent}"}), want)
+
+    def test_without_lines_each_contract_of_the_file_is_listed(self):
+        self.assertEqual(self.ids("src/a.py"), ["file", "func", "method", "type"])
+
+    def test_a_name_that_sem_does_not_find_keeps_its_contract_in_the_list(self):
+        self.stub(json.dumps(self.ENTITIES[1:]))
+        self.assertEqual(self.ids("--lines", "21-29", "src/a.py"), ["file", "func"])
+        for broken in ("", "not json", "{}"):
+            with self.subTest(broken):
+                self.stub(broken)
+                self.assertEqual(self.ids("--lines", "25", "src/a.py"), ["file", "func", "method", "type"])
+
+    def test_a_listed_test_without_an_entity_keeps_its_contract_in_the_list(self):
+        self.stub(json.dumps([e for e in self.ENTITIES if e["name"] != "alpha"]))
+        self.assertEqual(self.ids("--lines", "25", "src/a.py"), ["file"])
+        with (self.root / "src" / "a.py").open("a") as f:
+            f.write("proptest! { fn alpha() {} }\n")
+        self.assertEqual(self.ids("--lines", "25", "src/a.py"), ["file", "func"])
+
+    def test_a_missing_sem_lists_each_contract(self):
+        os.environ["IMP_SEM"] = str(self.root / "no-sem")
+        self.assertEqual(self.ids("--lines", "25", "src/a.py"), ["file", "func", "method", "type"])
+
+    def test_invalid_lines_exit_2(self):
+        for argv in (("--lines", "x", "src/a.py"), ("--lines", "5-3", "src/a.py"), ("--lines", "0", "src/a.py"),
+                     ("--lines", "1", "src/a.py", "src/b.py")):
+            with self.subTest(argv):
+                self.assertEqual(self.r("covers", *argv)[0], 2)
+
+    def test_check_finds_a_name_that_left_the_file(self):
+        self.write("func", tests=["alpha"], covers=["src/a.py::load", "src/a.py::loa", "src/a.py::Store::gone",
+                                                    "src/a.py::"])
+        self.assertEqual(imp_check.validate(self.root, imp_check.load_config(self.root)), [
+            "docs/contract/func.md: covers name not found in the file: src/a.py::loa",
+            "docs/contract/func.md: covers name not found in the file: src/a.py::Store::gone",
+            "docs/contract/func.md: covers name is empty: src/a.py::",
+        ])
+
+    def test_a_change_elsewhere_in_the_file_voids_the_receipt(self):
+        self.assertEqual(self.r("run", "func")[0], 0)
+        self.assertEqual(self.r("verify", "func")[0], 0)
+        with (self.root / "src" / "a.py").open("a") as f:
+            f.write("other\n")
+        self.assertEqual(self.r("verify", "func")[0], 1)
+
+
 class RunVerifyTest(Base):
     def setUp(self):
         super().setUp()
