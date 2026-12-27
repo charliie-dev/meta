@@ -2,7 +2,7 @@
 #MISE description="Check Lua formatting with StyLua (read-only; reads stylua.toml and .styluaignore)"
 #MISE hide=true
 #MISE raw=true
-#MISE tools={"aqua:JohnnyMorganz/StyLua"="2.6.0"}
+#MISE tools={"aqua:JohnnyMorganz/StyLua"="2.7.0"}
 
 set -euo pipefail
 # shellcheck disable=SC1091
