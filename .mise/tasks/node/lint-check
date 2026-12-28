@@ -2,7 +2,7 @@
 #MISE description="Lint JS/TS (read-only)"
 #MISE hide=true
 #MISE raw=true
-#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE tools={node="26.15.1",nub="0.11.3"}
 #MISE depends=["node:install"]
 
 # Repo-local eslint.config.js wins; else fetched with retry + fail-loud (see lib/fetch-config).

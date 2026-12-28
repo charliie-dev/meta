@@ -3,7 +3,7 @@
 #MISE hide=true
 #MISE raw=true
 #MISE silent="stdout"
-#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE tools={node="26.15.1",nub="0.11.3"}
 #MISE depends=["node:install"]
 
 nub run build

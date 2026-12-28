@@ -2,7 +2,7 @@
 #MISE description="Run JS/TS tests via vitest, or Node's built-in test runner when the package has no vitest"
 #MISE hide=true
 #MISE raw=true
-#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE tools={node="26.15.1",nub="0.11.3"}
 #MISE depends=["node:install"]
 
 set -euo pipefail

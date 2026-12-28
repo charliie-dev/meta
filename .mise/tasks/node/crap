@@ -3,7 +3,7 @@
 #MISE hide=true
 #MISE raw=true
 #MISE depends=["node:install"]
-#MISE tools={node="26.13.1",nub="0.11.3","aqua:astral-sh/uv"="0.13.1"}
+#MISE tools={node="26.15.1",nub="0.11.3","aqua:astral-sh/uv"="0.13.1"}
 #USAGE flag "--threshold <n>" help="Fail when the worst CRAP score is above n" default="30"
 #USAGE flag "--all" help="Score every TypeScript/JavaScript source file, not only a pull request's changes"
 #USAGE flag "--report-only" help="Report the scores and exit 0 whatever they are"

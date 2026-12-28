@@ -2,7 +2,7 @@
 #MISE description="Shadow type-check via tsgo (TS7 native); .ts only — vue-tsc stays authoritative"
 #MISE hide=true
 #MISE raw=true
-#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE tools={node="26.15.1",nub="0.11.3"}
 #MISE depends=["node:install"]
 
 # tsgo (@typescript/native-preview, TypeScript 7 native, Go single binary), run

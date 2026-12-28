@@ -29,7 +29,7 @@ on:
       node_version:
         required: false
         type: string
-        default: "24.21.0"
+        default: "24.24.0"
         description: "Exact Node.js version (X.Y.Z) installed alongside nub."
 
 permissions:

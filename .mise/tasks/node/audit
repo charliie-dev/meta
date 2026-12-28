@@ -2,7 +2,7 @@
 #MISE description="Audit JS/TS deps; gate only advisories with a published fix"
 #MISE hide=true
 #MISE raw=true
-#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE tools={node="26.15.1",nub="0.11.3"}
 set -euo pipefail
 
 # An advisory with no published fixed version is not actionable, so it does not

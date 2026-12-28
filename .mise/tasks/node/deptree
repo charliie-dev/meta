@@ -2,7 +2,7 @@
 #MISE description="Show JS/TS dep tree via nub list / nub why"
 #MISE hide=true
 #MISE raw=true
-#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE tools={node="26.15.1",nub="0.11.3"}
 #USAGE arg "[package]" help="Filter to substring (or use --why for reverse query)"
 #USAGE flag "--why" help="Show why <package> is installed (uses 'nub why')"
 #USAGE flag "--all" help="Include transitive deps (default: direct only)"
