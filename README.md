@@ -369,7 +369,7 @@ go／python／node toolchain 各有 lockstep 群組，讓 `mise.toml`、版本�
 
 gomod 更新後的 `go mod tidy` 放在獨立 preset `renovate-gomod-tidy.json`，由 `renovate-preset.json` 的 `extends` 引入。`postUpdateOptions` 是可合併的陣列，consumer 的 packageRule 只能追加、拿不掉 `gomodTidy`；`go.mod` 沒有 Go package 的 consumer（Hugo module）要在自家 `renovate.json` 加 `"ignorePresets": ["github>charliie-dev/meta:renovate-gomod-tidy"]`，否則 tidy 看不到 Hugo 的 import，會刪掉主題的 require 與 `go.sum` 紀錄。
 
-只存在於本 repo 的釘版（workflow 內以 `go install …@vX` 釘版的工具、gosec 的 `github:securego/gosec` pin（帶 `v` 前綴，preset 的 task-header manager 不比對）、各 workflow 的 `jdx/mise-action` `version:`、`node-dependency-submission.yml` 的 `nub_version`／`node_version` 預設值、ShellCheck、Zizmor、Grype 等）由本 repo 自己的 `renovate.json` 的 custom managers 追蹤。其 package rules 將 Zizmor action＋CLI 與 Anchore action＋Grype 各自分組且禁止 automerge。Snyk Labs scanner commit 刻意沒有 manager。
+只存在於本 repo 的釘版（workflow 內以 `go install …@vX` 釘版的工具、gosec 的 `github:securego/gosec` pin（帶 `v` 前綴，preset 的 task-header manager 不比對）、各 workflow 的 `jdx/mise-action` `version:`、`node-dependency-submission.yml` 的 `nub_version`／`node_version` 預設值、ShellCheck、Zizmor、Grype 等）由本 repo 自己的 `renovate.json` 的 custom managers 追蹤。其 package rules 將 Zizmor action＋CLI 與 `ci.yml` 的 Anchore action＋Grype 各自分組：前者禁止 automerge；後者與 ShellCheck 的 minor／patch（含 0.x）在 status checks 通過後 automerge，因為必要檢查會以新版本執行它們。SBOM workflow 的 Anchore action 另成一組、禁止 automerge，因為本 repo 的 PR 不會執行它們。Snyk Labs scanner commit 刻意沒有 manager。
 
 ---
 
