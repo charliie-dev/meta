@@ -9,13 +9,15 @@
 # timestamp verification failed: no certificate matches issuer and serial
 # number" (jdx/mise#10680 -- the artifact itself is fine). The version pin
 # below is Renovate-managed and safe to bump normally.
-#MISE tools={"github:betterleaks/betterleaks"="1.10.1"}
+#MISE tools={"github:betterleaks/betterleaks"="2.0.3"}
 set -euo pipefail
 
 # betterleaks: fast, configurable secret scanner from the Gitleaks authors. Used
 # as the PR gate -- its default `--exit-code 1` on findings makes the caller's
-# mise-task.yml "Enforce" step fail CI. --redact keeps secret values out of the
-# CI logs; --no-banner trims noise from the job summary.
+# mise-task.yml "Enforce" step fail CI. --silent keeps the findings out of the
+# CI logs and leaves their count: --redact hides the matched value only, not
+# another secret on the same line. To see them, run the task's command locally
+# without --silent.
 #
 # On a pull_request we preferentially scan only the commits the PR introduces
 # (base..HEAD) so a pre-existing historical leak does not block every unrelated
@@ -28,16 +30,17 @@ set -euo pipefail
 # fetch from inside the atom has no credentials on a private repo and fails).
 #
 # Shared allowlist: extend the default rule set and only *subtract* well
-# understood false positives. Two path rules cover vendored third-party code and
-# test fixtures (Go test/mock/testdata; vitest .test/.spec and __tests__).
-# Display copy is subtracted by value, not by path: message-catalog values that
-# contain whitespace, scoped with condition = "AND" to locales/*.toml, and
-# values that are pure CJK UI copy. A value regex silences its literal in every
-# consumer and every path, so add one only for a finding the path rules do not
-# cover, anchor it to that one literal, and delete it once the finding is gone;
-# a value that belongs to one repository and one file is scoped with
-# condition = "AND" to that path (or to the commits that introduced it, which
-# fails closed outside git history).
+# understood false positives; an expression that is true discards, and both
+# expressions add to the ones of the default config. `prefilter` skips whole
+# paths: vendored third-party code and test fixtures (Go test/mock/testdata;
+# vitest .test/.spec and __tests__). `filter` subtracts display copy by value:
+# message-catalog values that contain whitespace, scoped with && to
+# locales/*.toml, and values that are pure CJK UI copy. A value regex silences
+# its literal in every consumer and every path, so add one only for a finding
+# the path rules do not cover, anchor it to that one literal, and delete it once
+# the finding is gone; a value that belongs to one repository and one file is
+# scoped with && to that path (or to the commits that introduced it, which fails
+# closed outside git history).
 #
 # The config is written to a temp file and passed via --config; it cannot sit as
 # a sibling .toml under .mise/tasks/ because mise would mis-parse it as a task
@@ -47,58 +50,74 @@ set -euo pipefail
 # are inert here today, but the same text in a mise-templated context would be
 # rendered rather than matched.
 config="$(mktemp)"
-trap 'rm -f "$config"' EXIT
+log="$(mktemp)"
+trap 'rm -f "$config" "$log"' EXIT
 cat > "$config" <<'BLCFG'
+prefilter = '''
+matchesAny(attributes["path"], [
+  // Vendored deps and Go test/mock fixtures
+  `(^|/)vendor/`,
+  `_test\.go$`,
+  `(^|/)mocks?/`,
+  `(^|/)testdata/`,
+  // Frontend unit-test fixtures (vitest)
+  `\.(test|spec)\.[cm]?[jt]sx?$`,
+  `(^|/)__tests__/`,
+])
+'''
+
+# First: a catalog key ending in password (weak_password, ...) holds UI copy, not
+# a credential; only values that contain whitespace, which display copy has and a
+# generated secret does not. Second: pure CJK UI copy (zh-TW display strings next
+# to a password field); any ASCII letter in the value defeats it.
+filter = '''
+(
+  matchesAny(attributes["path"], [`(^|/)locales/[^/]+\.toml$`])
+  && matchesAny(finding.secret, [`\s`])
+)
+|| matchesAny(finding.secret, [
+  `^[\s\d，、。：；（）「」]*\p{Han}[\p{Han}\s\d，、。：；（）「」]*$`,
+])
+'''
+
 [extend]
 useDefault = true
-
-[[allowlists]]
-description = "Vendored deps and Go test/mock fixtures"
-paths = [
-  '''(^|/)vendor/''',
-  '''_test\.go$''',
-  '''(^|/)mocks?/''',
-  '''(^|/)testdata/''',
-]
-
-[[allowlists]]
-description = "Frontend unit-test fixtures (vitest)"
-paths = [
-  '''\.(test|spec)\.[cm]?[jt]sx?$''',
-  '''(^|/)__tests__/''',
-]
-
-[[allowlists]]
-description = "Message catalogs: a key ending in password (weak_password, ...) holds UI copy, not a credential. condition=AND: only values under a locales/*.toml catalog that contain whitespace, which display copy has and a generated secret does not"
-condition = "AND"
-paths = [ '''(^|/)locales/[^/]+\.toml$''' ]
-regexTarget = "secret"
-regexes = [ '''\s''' ]
-
-[[allowlists]]
-description = "Pure CJK UI copy (zh-TW display strings next to a password field); any ASCII letter in the value defeats it"
-regexTarget = "secret"
-regexes = [
-  '''^[\s\d，、。：；（）「」]*\p{Han}[\p{Han}\s\d，、。：；（）「」]*$''',
-]
 BLCFG
-common=(git . --redact --no-banner --config "$config")
+# 100 MiB is GitHub's limit for one file. betterleaks skips content over a limit
+# with a warning and still exits 0, so the warning fails the gate here. A damaged
+# archive also gives only a warning; it passes, because it can be a test fixture.
+history=(git . --git-max-blob-mib=100)
+scan() {
+  local rc=0
+  betterleaks "$@" --redact --silent --no-color --config "$config" 2>&1 | tee "$log" || rc=$?
+  if grep -q 'skipped Git content over a limit' "$log"; then
+    echo "::error::betterleaks did not scan all content (see the warnings above)"
+    return 1
+  fi
+  return "$rc"
+}
 
 if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
   # Use origin/<base> from the checkout when it is already there; fetch it only
   # when absent (a shallow or single-branch checkout). On fetch failure
   # (missing ref / no credentials) fall back to a full-history scan: running a
   # range scan against an absent base ref would fail for a reason unrelated to
-  # any leak. Merge commits are intentionally NOT excluded so secrets
-  # introduced while resolving a conflict are still caught.
+  # any leak. The history scan passes over merge commits, here and below. On a
+  # pull request the second scan reads the text that a person changed in a merge
+  # of two parents, for example to resolve a conflict; it does not see binary
+  # files. (--include=merges would also report what the base already had when the
+  # PR branch merges it.)
   if git rev-parse --verify --quiet "origin/${GITHUB_BASE_REF}^{commit}" >/dev/null \
      || git fetch --no-tags --quiet origin \
         "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"; then
-    betterleaks "${common[@]}" --log-opts="origin/${GITHUB_BASE_REF}..HEAD"
+    scan "${history[@]}" --revision="origin/${GITHUB_BASE_REF}..HEAD"
+    git log -p --merges --remerge-diff --format=medium --no-abbrev-commit \
+      --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ \
+      "origin/${GITHUB_BASE_REF}..HEAD" | scan stdin --git-diff
   else
     echo "::warning::could not fetch base ref '${GITHUB_BASE_REF}'; scanning full history instead"
-    betterleaks "${common[@]}"
+    scan "${history[@]}"
   fi
 else
-  betterleaks "${common[@]}"
+  scan "${history[@]}"
 fi
