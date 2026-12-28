@@ -2,7 +2,7 @@
 #MISE description="Lint every tracked mise task, helper, and scanner wrapper as Bash"
 #MISE hide=true
 #MISE raw=true
-#MISE tools={shellcheck="0.11.0"}
+#MISE tools={shellcheck="0.12.0"}
 
 set -euo pipefail
 # The helper path is fixed relative to this atom.
