@@ -280,7 +280,7 @@ jobs:
           MISE_TRUSTED_CONFIG_PATHS: ${{ runner.temp }}/security-sarif-mise/work
           MISE_YES: "1"
         with:
-          version: "2026.10.25"
+          version: "2026.12.17"
           cache: false
           working_directory: ${{ runner.temp }}/security-sarif-mise/work
           env: false

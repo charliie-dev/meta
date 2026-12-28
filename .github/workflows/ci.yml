@@ -527,7 +527,7 @@ jobs:
           MISE_TRUSTED_CONFIG_PATHS: ${{ runner.temp }}/node-submission-tests-mise/work
           MISE_YES: "1"
         with:
-          version: "2026.10.25"
+          version: "2026.12.17"
           cache: false
           working_directory: ${{ runner.temp }}/node-submission-tests-mise/work
           env: false
