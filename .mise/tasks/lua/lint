@@ -2,7 +2,7 @@
 #MISE description="Lint Lua with selene (reads the repository's selene.toml)"
 #MISE hide=true
 #MISE raw=true
-#MISE tools={"github:Kampfkarren/selene"="0.32.0"}
+#MISE tools={"github:Kampfkarren/selene"="0.33.0"}
 
 set -euo pipefail
 # shellcheck disable=SC1091
