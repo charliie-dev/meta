@@ -2,7 +2,7 @@
 #MISE description="JS/TS benchmark + compare via vitest bench. --save <label> to capture (multiple runs); no flag to diff old vs new"
 #MISE hide=true
 #MISE raw=true
-#MISE tools={node="26.13.1",nub="0.11.3"}
+#MISE tools={node="26.15.1",nub="0.11.3"}
 #MISE depends=["node:install"]
 #USAGE flag "--save <label>" help="Save bench results to bench-<label>.json (typically 'old' or 'new')"
 #USAGE flag "--count <n>" help="Number of runs for statistical significance" default="5"

@@ -3,7 +3,7 @@
 #MISE hide=true
 #MISE raw=true
 #MISE depends=["node:install"]
-#MISE tools={node="26.13.1",nub="0.11.3","aqua:astral-sh/uv"="0.13.1"}
+#MISE tools={node="26.15.1",nub="0.11.3","aqua:astral-sh/uv"="0.13.1"}
 #USAGE arg "[files]" var=#true var_min=0 help="Source files to mutate (default: the pull request's added or modified files)"
 
 # Each mutant is judged by the vitest tests whose import graph reaches its
