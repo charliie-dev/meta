@@ -33,17 +33,47 @@
       "minimumReleaseAge": "3 days"
     },
     {
-      "description": "Review Anchore scan action and Grype together where they gate a workflow; the Grype pins in the mise atoms have their own rule below",
+      "description": "Update Anchore scan action and Grype together where they gate ci.yml; the other Anchore pins have their own rules below",
       "groupName": "grype path security gate",
       "matchPackageNames": [
         "anchore/scan-action",
         "anchore/grype"
       ],
       "matchFileNames": [
-        ".github/workflows/**"
+        ".github/workflows/ci.yml"
+      ],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Review the scan action in the reusable SBOM workflows: only consumers run them, with the Grype that the action bundles, so no check of a meta pull request tests the update.",
+      "groupName": "sbom grype scan",
+      "matchPackageNames": [
+        "anchore/scan-action"
+      ],
+      "matchFileNames": [
+        ".github/workflows/sbom-*.yml"
       ],
       "automerge": false,
       "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Automerge the 0.x minors that the preset holds for review, for the two pins that a required check runs at the new version: the ShellCheck job reads iac/shellcheck and the Grype Path job reads ci.yml. A major update still waits for review.",
+      "matchPackageNames": [
+        "koalaman/shellcheck",
+        "anchore/scan-action",
+        "anchore/grype"
+      ],
+      "matchFileNames": [
+        ".mise/tasks/iac/shellcheck",
+        ".github/workflows/ci.yml"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "minimumReleaseAge": "3 days",
+      "automerge": true,
+      "automergeType": "pr"
     },
     {
       "description": "Keep synchronized mise pins in one update",

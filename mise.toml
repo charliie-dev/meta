@@ -10,7 +10,8 @@ task.output = "keep-order"
 act = "latest"
 # hk.pkl's pre-commit secret scan; hk builtins invoke the tool but do not
 # install it. ci:betterleaks pins its own copy inline for the PR gate.
-betterleaks = "1.9.0"
+# 2.x: the hk >= 2.18 builtin calls `betterleaks fs`; 1.x has only `dir`.
+betterleaks = "2.0.3"
 
 # ------------------------------------------------------------------------------
 [task_config]
